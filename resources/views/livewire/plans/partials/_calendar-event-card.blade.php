@@ -11,8 +11,10 @@
     }
 
     $isCarryOver = (bool) ($event->is_carry_over ?? false);
+    // A started event (ended included) is pinned to its lane and time.
+    $isLocked = (bool) $event->status;
     // Moving cards is editing the plan — only for users who may (the server checks too).
-    $canMove = !$isCarryOver && (authUser()?->hasPermission('production.event-create') ?? false);
+    $canMove = !$isCarryOver && !$isLocked && (authUser()?->hasPermission('production.event-create') ?? false);
     // Placed event running past midnight — it continues on a later day's
     // board (carry-over cards are the tail end, not a continuation).
     $continuesNextDay = !$isCarryOver && $event->placeable_id && $event->from_time && $event->to_time
@@ -33,8 +35,9 @@
     draggable="{{ $canMove ? 'true' : 'false' }}" data-event-id="{{ $event->id }}" wire:key="pbc-event-{{ $event->id }}"
     wire:click="showEventDetails({{ $event->id }})"
     style="left: calc(var(--pbc-hour-w) * {{ $fromHour }}); width: calc(var(--pbc-hour-w) * {{ $spanHours }} - 4px); top: {{ $track * 48 + 4 }}px; background-color: {{ $color }}; color: #fff;"
-    title="{{ $event->eventType->name ?? 'No type' }}{{ $isRun ? ' · line run: ' . $event->recipe->name : '' }}{{ $timeLabel }}{{ $event->feeds_event_id ? ' · mix for run #' . $event->feeds_event_id : '' }}">
+    title="{{ $event->eventType->name ?? 'No type' }}{{ $isRun ? ' · line run: ' . $event->recipe->name : '' }}{{ $timeLabel }}{{ $event->feeds_event_id ? ' · mix for run #' . $event->feeds_event_id : '' }}{{ $isLocked && !$isCarryOver ? ' · started — can\'t be moved' : '' }}">
     <span class="pbc-card-type">
+        @if($isLocked && !$isCarryOver)<i class="bi bi-lock-fill"></i>@endif
         @if($isRun)<i class="bi bi-diagram-3"></i>@endif
         @if($event->feeds_event_id)<i class="bi bi-arrow-right-circle"></i>@endif
         @if($isCarryOver)<i class="bi bi-arrow-bar-right"></i>@endif
