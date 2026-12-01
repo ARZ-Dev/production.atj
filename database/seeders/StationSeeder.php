@@ -25,9 +25,10 @@ class StationSeeder extends Seeder
      * China, but the label machines): the mixing line (preparation equipment,
      * on no line — the Mixing preparation runs it), each can line's filler and
      * packaging machine (it boxes the cans: type Packaging) at their sheet
-     * rates, the one pasteurizing tunnel on both can lines (no rate: "based on
-     * pasteurizing time"), and the label machines, on no line: shared by both
-     * lines and which products get a label isn't known.
+     * rates, the one pasteurizing tunnel on both can lines (the sheet gave no
+     * rate, "based on pasteurizing time"; the factory's 400 cans/min since
+     * 2026-12-01), and the label machines, on no line: shared by both lines
+     * and which products get a label isn't known.
      *
      * Bolacha — "Equipment and capacity Biscuit factory.xlsx", placed by the
      * factory's line drawings of 2026-11-16 (LINE 01 … 06, WAFER LINE), which
@@ -58,17 +59,33 @@ class StationSeeder extends Seeder
      * the low end of each drawing's range as the user chose for the sheet's on
      * 2026-10-29 — Flow Wrap 90–110 → 90, Cavana 90–120 → 90, DACHUAN and
      * BAPM / HEBEI 100–110 → 100 (HEBEI had none before), PAKONA 55–60 → 55,
-     * the AF300 100–110 → 100. So on most lines the wrappers, not the oven, set
-     * the speed. In the notes only, since none is a per-hour rate in the
-     * stage's unit: the mixers' and tanks' kg a batch, the wafer oven's sheets
-     * a minute, the refrigeration's sheets held and the cutter's cuts a
-     * minute. No capacity anywhere for the lamination lines, rotary moulders,
-     * the cream machine, Cavana 03 (its sheet figure stays) or the taping
-     * machines (model MH-FJ-1AW).
+     * the AF300 100–110 → 100.
+     *
+     * The rest came back from the factory on the station sheet the user sent
+     * them ("Station capacities - to send (2026-11-24).xlsx", returned
+     * 2026-12-01), one figure per machine. Stored as rates: the formers —
+     * Lamination Lines 1–4 at 500 / 500 / 1,000 / 100 kg/h, the two rotary
+     * moulders at 250 — the mixers, 250 kg/h a ZM 500 and 500 a ZM 1100 (also
+     * their preparations' capacities, CapacitySeeder), the pasteurizing
+     * tunnel at 400 cans/min, and the wafer line's six as given, at the
+     * user's word (kg/hour: oven 11, cream machine 10, refrigeration 90,
+     * cutter 0.45, dough mixer 65, cream mixer 220 — the two mixers' also
+     * their preparations' capacities). So the formers, not the wrappers or
+     * the oven, set the speed of Lines 01–04 and 06, and the cream machine
+     * the Wafer Line's (Super Wafer: 375 boxes an hour on its packers before,
+     * about 8 now); Line 05 stays on its wrappers. The wafer figures don't
+     * square with the oven's 40 sheets a minute (11 kg/h is ~4.6 g a sheet)
+     * or with each other — the factory's to confirm. In the notes only:
+     * - the taping machines' 19 — metres a minute, the belt's speed, not
+     *   boxes; three or four belts a line box far faster than its wrappers
+     *   wrap at any box length, so no rate gives the same line speed;
+     * - the tanks' kg, the wafer oven's sheets a minute, the refrigeration's
+     *   sheets held and the cutter's cuts a minute, from the drawings.
+     * Cavana 03 has no label in its drawing; its sheet figure stays.
      *
      * The mixers and tanks are preparation equipment, on no line; each mixer
-     * has a preparation of its name (PreparationSeeder; the sheet gives kg a
-     * batch, not a rate).
+     * has a preparation of its name (PreparationSeeder), which is what times
+     * its mixes — CapacitySeeder gives it the station's rate.
      *
      * Each station is in its sheet's department and factory (FACTORIES —
      * the parent's ids, the same pair the factory's production line has).
@@ -85,7 +102,7 @@ class StationSeeder extends Seeder
         1  => ['Mixing Line', 'Mixing', 'Allan (China)', 3500, 'hour', '3.5 t/h.', 'massa_tomate'],
         2  => ['Filling & Seaming 70g', 'Filling & Seaming', 'Allan (China)', 360, 'minute', null, 'massa_tomate'],
         3  => ['Filling & Seaming 400g', 'Filling & Seaming', 'Allan (China)', 130, 'minute', null, 'massa_tomate'],
-        4  => ['Pasteurizing Tunnel', 'Pasteurizing', 'Allan (China)', null, 'minute', 'Based on pasteurizing time.', 'massa_tomate'],
+        4  => ['Pasteurizing Tunnel', 'Pasteurizing', 'Allan (China)', 400, 'minute', '400 cans/minute (factory\'s sheet, 2026-12-01); the equipment sheet said "based on pasteurizing time".', 'massa_tomate'],
         5  => ['Packaging Machine 70g', 'Packaging', 'Allan (China)', 600, 'minute', 'Uses cans, cartons, tape.', 'massa_tomate'],
         6  => ['Packaging Machine 400g', 'Packaging', 'Allan (China)', 200, 'minute', 'Uses cans, cartons, tape.', 'massa_tomate'],
         7  => ['Label Machine Low Speed 1', 'Labelling', 'China', 22, 'minute', 'Uses stickers.', 'massa_tomate'],
@@ -99,12 +116,12 @@ class StationSeeder extends Seeder
         12 => ['Oven 3', 'Cooking', 'Laser', 1000, 'hour', '3 zones, cyclothermal. 1,000 kg/h in Line 03\'s drawing.', 'bolacha'],
         13 => ['Oven 4', 'Cooking', 'Laser', 1000, 'hour', '3 zones, cyclothermal.', 'bolacha'],
         14 => ['Oven 5', 'Cooking', 'Laser', 2000, 'hour', '5 zones: 2 direct flame, 3 cyclothermal. 2,000 kg/h in Line 05\'s drawing.', 'bolacha'],
-        15 => ['Franz Haas Oven', 'Cooking', 'Franz Haas', null, 'minute', 'The wafer line: 40 sheets/minute (sheet and drawing) — the sheets per box are not known, so no rate in the wafer recipes\' kg.', 'bolacha'],
+        15 => ['Franz Haas Oven', 'Cooking', 'Franz Haas', 11, 'hour', 'The wafer line: 40 sheets/minute (sheet and drawing). 11' . self::WAFER, 'bolacha'],
 
         // ── Bolacha: lamination lines ───────────────────────────────────────
-        16 => ['Lamination Line 1', 'Cutting', 'Laser', null, 'hour', 'Laser 1221042 in Line 01\'s drawing.', 'bolacha'],
-        17 => ['Lamination Line 2', 'Cutting', 'Laser', null, 'hour', 'Laser 1241005 in Line 02\'s drawing.', 'bolacha'],
-        18 => ['Lamination Line 3', 'Cutting', 'Laser', null, 'hour', 'Laser LIHF1500 in Line 05\'s drawing.', 'bolacha'],
+        16 => ['Lamination Line 1', 'Cutting', 'Laser', 500, 'hour', 'Laser 1221042 in Line 01\'s drawing. 500 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
+        17 => ['Lamination Line 2', 'Cutting', 'Laser', 500, 'hour', 'Laser 1241005 in Line 02\'s drawing. 500 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
+        18 => ['Lamination Line 3', 'Cutting', 'Laser', 1000, 'hour', 'Laser LIHF1500 in Line 05\'s drawing. 1,000 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
 
         // ── Bolacha: packing machines (wrappers) ────────────────────────────
         // Flow Wrap 1–8 until 2026-11-16, renamed by the drawings' numbers.
@@ -131,29 +148,29 @@ class StationSeeder extends Seeder
         38 => ['PAKONA 3', 'Packing', 'PAKONA PK70VL', 55, 'minute', '55–60 pcs/min (sheet) · vertical folding · BOPP, tape, box, ribbon. On no drawing, so on no line (until 2026-11-24 it stood in for the wafer line\'s Packing 02).', 'bolacha'],
 
         // ── Bolacha: mixers (preparation equipment) ─────────────────────────
-        39 => ['Mixer ZM 500 1', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        40 => ['Mixer ZM 500 2', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        41 => ['Mixer ZM 500 3', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        42 => ['Mixer ZM 500 4', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        43 => ['Mixer ZM 500 5', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        44 => ['Mixer ZM 500 6', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        45 => ['Mixer ZM 500 7', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        46 => ['Mixer ZM 500 8', 'Mixing', 'Laser ZM 500', null, 'hour', '250 kg a batch.', 'bolacha'],
-        47 => ['Mixer ZM 1100 1', 'Mixing', 'Laser ZM 1100', null, 'hour', '500 kg a batch.', 'bolacha'],
-        48 => ['Mixer ZM 1100 2', 'Mixing', 'Laser ZM 1100', null, 'hour', '500 kg a batch.', 'bolacha'],
+        39 => ['Mixer ZM 500 1', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        40 => ['Mixer ZM 500 2', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        41 => ['Mixer ZM 500 3', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        42 => ['Mixer ZM 500 4', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        43 => ['Mixer ZM 500 5', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        44 => ['Mixer ZM 500 6', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        45 => ['Mixer ZM 500 7', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        46 => ['Mixer ZM 500 8', 'Mixing', 'Laser ZM 500', 250, 'hour', self::ZM_500, 'bolacha'],
+        47 => ['Mixer ZM 1100 1', 'Mixing', 'Laser ZM 1100', 500, 'hour', self::ZM_1100, 'bolacha'],
+        48 => ['Mixer ZM 1100 2', 'Mixing', 'Laser ZM 1100', 500, 'hour', self::ZM_1100, 'bolacha'],
 
         // ── Bolacha: in the line drawings, not in the equipment sheet ───────
         // "Franz Haas Cream Station" until 2026-11-16.
-        49 => ['Franz Haas Cream Machine', 'Creaming', 'Franz Haas WSTM-FOX', null, 'minute', 'Creams the wafer sheets, from the cream tank. No capacity in the drawing.', 'bolacha'],
-        50 => ['Rotary Molding 1', 'Cutting', 'Laser', null, 'hour', 'Line 03\'s former ("Laser Rotary" in its drawing).', 'bolacha'],
-        51 => ['Rotary Molding 2', 'Cutting', 'Laser', null, 'hour', 'Line 04\'s former ("Laser Rotary" in its drawing).', 'bolacha'],
-        52 => ['Lamination Line 4', 'Cutting', 'Angobake', null, 'hour', 'Line 06\'s, in its drawing; the equipment sheet lists 3, all Laser.', 'bolacha'],
+        49 => ['Franz Haas Cream Machine', 'Creaming', 'Franz Haas WSTM-FOX', 10, 'hour', 'Creams the wafer sheets, from the cream tank. No capacity in the drawing. 10' . self::WAFER, 'bolacha'],
+        50 => ['Rotary Molding 1', 'Cutting', 'Laser', 250, 'hour', 'Line 03\'s former ("Laser Rotary" in its drawing). 250 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
+        51 => ['Rotary Molding 2', 'Cutting', 'Laser', 250, 'hour', 'Line 04\'s former ("Laser Rotary" in its drawing). 250 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
+        52 => ['Lamination Line 4', 'Cutting', 'Angobake', 100, 'hour', 'Line 06\'s, in its drawing; the equipment sheet lists 3, all Laser. 100 kg/h (factory\'s sheet, 2026-12-01).', 'bolacha'],
         53 => ['Oven 6', 'Cooking', 'Angobake', 300, 'hour', 'Line 06\'s; not in the equipment sheet. 300 kg/h in its drawing.', 'bolacha'],
-        69 => ['Franz Haas Refrigeration Machine', 'Refrigeration', 'Franz Haas', null, 'minute', 'Cools the creamed wafer sheets. Holds 180 sheets (drawing) — a buffer, not a rate.', 'bolacha'],
-        70 => ['Franz Haas Cutting Machine', 'Cutting', 'Franz Haas', null, 'minute', 'Cuts the cooled wafer sheets into pieces. 10–14 cuts/minute (drawing) — no rate in kg.', 'bolacha'],
-        71 => ['Wafer Dough Mixer', 'Mixing', 'Franz Haas ATM120', null, 'hour', 'Mixes the wafer batter into the dough tank. 165 kg a batch (drawing).', 'bolacha'],
+        69 => ['Franz Haas Refrigeration Machine', 'Refrigeration', 'Franz Haas', 90, 'hour', 'Cools the creamed wafer sheets. Holds 180 sheets (drawing). 90' . self::WAFER, 'bolacha'],
+        70 => ['Franz Haas Cutting Machine', 'Cutting', 'Franz Haas', 0.45, 'hour', 'Cuts the cooled wafer sheets into pieces. 10–14 cuts/minute (drawing). 0.45' . self::WAFER, 'bolacha'],
+        71 => ['Wafer Dough Mixer', 'Mixing', 'Franz Haas ATM120', 65, 'hour', 'Mixes the wafer batter into the dough tank. 165 kg a batch (drawing). 65' . self::WAFER, 'bolacha'],
         72 => ['Wafer Dough Tank', 'Mixing', 'Franz Haas ATM120', null, 'hour', 'Holds the batter and feeds the oven. 190 kg (drawing).', 'bolacha'],
-        73 => ['Wafer Cream Mixer', 'Mixing', 'Franz Haas CAB190 MZ-M', null, 'hour', 'Mixes the wafer cream for the cream tank. 220 kg a batch (drawing).', 'bolacha'],
+        73 => ['Wafer Cream Mixer', 'Mixing', 'Franz Haas CAB190 MZ-M', 220, 'hour', 'Mixes the wafer cream for the cream tank. 220 kg a batch (drawing). 220' . self::WAFER, 'bolacha'],
         74 => ['Wafer Cream Tank', 'Mixing', 'Franz Haas CAB190 MZ-M', null, 'hour', 'Holds the cream and feeds the cream machine. 220 kg (drawing).', 'bolacha'],
         93 => ['AF300 Flow Wrap', 'Packing', null, 100, 'minute', 'The wafer line\'s Packing 02: "… AF300 FLOW" in its drawing (the make\'s name too small to read), not in the equipment sheet. 100–110 pcs/min (drawing).', 'bolacha'],
 
@@ -192,7 +209,10 @@ class StationSeeder extends Seeder
     private const HEBEI     = '100–110 pcs/min in the drawings (the sheet gives none) · X-fold · BOPP, tape, box, ribbon. "BAPM" in the drawings, a make the sheet doesn\'t have — taken to be its three HEBEIs.';
     private const DACHUAN   = '100–110 pcs/min (sheet and drawings) · pile folding · BOPP, tape, box, ribbon, ink.';
     private const PAKONA    = '55–60 pcs/min (sheet and Line 06\'s drawing) · vertical folding · BOPP, tape, box, ribbon.';
-    private const TAPING    = 'Tapes the boxes shut. Model MH-FJ-1AW (drawings); no capacity in the drawings or the sheet, so no rate.';
+    private const ZM_500    = '250 kg a batch (sheet). 250 kg/h (factory\'s sheet, 2026-12-01).';
+    private const ZM_1100   = '500 kg a batch (sheet). 500 kg/h (factory\'s sheet, 2026-12-01).';
+    private const TAPING    = 'Tapes the boxes shut. Model MH-FJ-1AW (drawings). 19 metres/minute (factory\'s sheet, 2026-12-01) — the belt\'s speed, not boxes; a line\'s taping machines box far faster than its wrappers wrap, so no rate.';
+    private const WAFER     = ' kg/h (factory\'s sheet, 2026-12-01), entered as given: the wafer line\'s figures don\'t square with the oven\'s 40 sheets/minute or with each other — to confirm with the factory.';
 
     /** line id => its stations, in the order the product passes them (each stage's machines top to bottom in its drawing). */
     public const LINES = [
