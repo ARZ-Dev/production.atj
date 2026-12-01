@@ -19,9 +19,11 @@ return new class extends Migration
             $table->string('name');
             $table->string('manufacturer')->nullable();
             // Per machine, in the basic unit of what its stage makes (packets,
-            // cans …; kg for dough stages).
+            // cans …; kg for dough stages) — or, with rate_in_stage_unit, in
+            // the unit its stage counts (a box sealer's boxes).
             $table->decimal('rate', 15, 4)->nullable();
             $table->string('rate_period', 10)->default('hour');   // hour | minute
+            $table->boolean('rate_in_stage_unit')->default(false);
             $table->text('notes')->nullable();
             $table->timestamps();
             $table->softDeletes();

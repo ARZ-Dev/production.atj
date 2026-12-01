@@ -165,10 +165,18 @@
                             </select>
                         </div>
                         <div class="col-12">
-                            <div class="form-text mt-0">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="s_stage_unit"
+                                    wire:model="rate_in_stage_unit" @checked($rate_in_stage_unit)>
+                                <label class="form-check-label" for="s_stage_unit">
+                                    The rate counts what its stage counts (boxes, cases …), not the basic unit
+                                </label>
+                            </div>
+                            <div class="form-text mt-1">
                                 What this one machine makes, in the basic unit of the product (packets, cans …) — kg for
                                 cutting, cooking, creaming and mixing. A stage that makes boxes or cases converts with the
-                                unit's formula. A station without a rate doesn't limit its line.
+                                unit's formula — unless the box above is ticked, for a machine counted in the stage's own
+                                unit (a box sealer's boxes a minute). A station without a rate doesn't limit its line.
                             </div>
                         </div>
                         <div class="col-12">
