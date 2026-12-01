@@ -32,6 +32,23 @@ class CapacitySeeder extends Seeder
     ];
 
     /**
+     * The Bolacha mixers' preparations (PreparationSeeder) => the station of
+     * the same name (StationSeeder). Each preparation takes its station's
+     * rate on every SFG Bolacha item (BolachaRecipeSeeder::PRODUCTS, all KG,
+     * their basic unit), as Mixing does on every SFG Massa Tomate one — the
+     * factory's figures of 2026-12-01. A station without a rate would leave
+     * its preparation without capacities, so its mixes would take
+     * LineRunService::MIX_DEFAULT_MINUTES.
+     */
+    private const BOLACHA_MIXERS = [
+        2 => 39, 3 => 40, 4 => 41, 5 => 42, 6 => 43, 7 => 44, 8 => 45, 9 => 46, // Mixer ZM 500 1–8
+        10 => 47, 11 => 48,                                                     // Mixer ZM 1100 1, 2
+        13 => 71, 14 => 73,                                                     // Wafer Dough / Cream Mixer
+    ];
+
+    private const SFG_BOLACHA_TYPE_ID = 16;
+
+    /**
      * Run the database seeds. Runs after PreparationSeeder.
      *
      * Only preparations have capacities: a line's speed comes from its
@@ -39,19 +56,32 @@ class CapacitySeeder extends Seeder
      * preparation keeps one capacity per item, in its basic unit (the unit is
      * the one it was entered in), per hour. Every preparation listed ends up
      * with exactly these — matched on those keys and updated in place,
-     * anything else on it removed, as saving its capacity page does;
-     * preparations not listed are left alone.
+     * anything else on it removed (all of it, for a mixer whose station has
+     * no rate), as saving its capacity page does; preparations not listed
+     * are left alone. The mixers' rates are read from StationSeeder's
+     * constants, not from the stations table.
      */
     public function run(): void
     {
         // "Equipment and capacity Massa tomate.xlsx" (sheet FAB MASSA TOMAT).
-        $capacities = $this->rates(Preparation::class, 1, self::SFG_MASSA_TOMATE, 3500); // Mixing — 3.5 t/h
+        $placeables = [1 => $this->rates(Preparation::class, 1, self::SFG_MASSA_TOMATE, 3500)]; // Mixing — 3.5 t/h
 
-        DB::transaction(function () use ($capacities) {
-            foreach (collect($capacities)->groupBy(fn($row) => "{$row['model']}#{$row['id']}") as $rows) {
-                Capacity::where('capacityable_type', $rows[0]['model'])
-                    ->where('capacityable_id', $rows[0]['id'])
-                    ->whereNotIn('item_id', $rows->pluck('item_id'))
+        // The Bolacha mixers, at their stations' rates.
+        $sfgBolacha = array_map(fn(array $product) => [$product[0], $product[1], self::SFG_BOLACHA_TYPE_ID, 1], BolachaRecipeSeeder::PRODUCTS);
+
+        foreach (self::BOLACHA_MIXERS as $preparationId => $stationId) {
+            [, , , $rate, $per] = StationSeeder::STATIONS[$stationId];
+
+            $placeables[$preparationId] = $rate === null
+                ? []
+                : $this->rates(Preparation::class, $preparationId, $sfgBolacha, $rate * ($per === 'minute' ? 60 : 1));
+        }
+
+        DB::transaction(function () use ($placeables) {
+            foreach ($placeables as $preparationId => $rows) {
+                Capacity::where('capacityable_type', Preparation::class)
+                    ->where('capacityable_id', $preparationId)
+                    ->whereNotIn('item_id', array_column($rows, 'item_id'))
                     ->delete();
 
                 foreach ($rows as $row) {
