@@ -646,6 +646,16 @@ class PlanBoard extends Component
             ->where('plan_id', $this->plan->id)
             ->findOrFail($eventId);
 
+        // A started event (ended included) stays where it is: its warehouse
+        // and stock are tied to its lane, and its run is recorded against the
+        // time it was planned for — neither another lane nor another time.
+        if ($event->status) {
+            $label = self::EVENT_STATUS_LABELS[$event->status] ?? $event->status;
+            $this->dispatch('dropRejected', message: "\"{$event->eventType?->name}\" can't be moved — it is \"{$label}\".");
+
+            return;
+        }
+
         $placeableClass = $this->classForAlias($placeableAlias);
 
         if (!$placeableClass) {
@@ -677,15 +687,6 @@ class PlanBoard extends Component
         $laneChanged = $currentLineId !== $productionLineId
             || $event->placeable_type !== $placeableClass
             || (int) $event->placeable_id !== $placeableId;
-
-        // A started event is locked to its lane — its warehouse (and reserved
-        // stock) is tied to that placement, so it can't be moved elsewhere.
-        if ($laneChanged && $event->status) {
-            $label = self::EVENT_STATUS_LABELS[$event->status] ?? $event->status;
-            $this->dispatch('dropRejected', message: "\"{$event->eventType?->name}\" can't be moved to another lane while it is \"{$label}\".");
-
-            return;
-        }
 
         // The board is divided into 15-minute slots (96 per day); the drop
         // reports which slot the card landed on.
