@@ -42,6 +42,7 @@ class StationIndex extends Component
     public ?string $manufacturer = null;
     public $rate = null;
     public string $rate_period = 'hour';
+    public bool $rate_in_stage_unit = false;   // the rate counts what its stage counts (boxes …), not the basic unit
     public ?string $notes = null;
 
     protected ApiService $api;
@@ -82,6 +83,7 @@ class StationIndex extends Component
         $this->manufacturer    = null;
         $this->rate            = null;
         $this->rate_period     = 'hour';
+        $this->rate_in_stage_unit = false;
         $this->notes           = null;
         $this->resetValidation();
     }
@@ -110,6 +112,7 @@ class StationIndex extends Component
         $this->manufacturer    = $station->manufacturer;
         $this->rate            = $station->rate !== null ? rtrim(rtrim(number_format($station->rate, 4, '.', ''), '0'), '.') : null;
         $this->rate_period     = $station->rate_period ?: 'hour';
+        $this->rate_in_stage_unit = (bool) $station->rate_in_stage_unit;
         $this->notes           = $station->notes;
 
         $this->dispatch('openModal');
@@ -149,6 +152,7 @@ class StationIndex extends Component
             'manufacturer'    => 'nullable|string|max:255',
             'rate'            => 'nullable|numeric|min:0',
             'rate_period'     => 'required|in:hour,minute',
+            'rate_in_stage_unit' => 'boolean',
             'notes'           => 'nullable|string|max:2000',
         ];
     }
@@ -195,6 +199,7 @@ class StationIndex extends Component
             'manufacturer'    => $this->manufacturer ? trim($this->manufacturer) : null,
             'rate'            => $this->rate !== null && (float) $this->rate > 0 ? (float) $this->rate : null,
             'rate_period'     => $this->rate_period,
+            'rate_in_stage_unit' => $this->rate_in_stage_unit,
             'notes'           => $this->notes ? trim($this->notes) : null,
         ];
 

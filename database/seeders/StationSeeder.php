@@ -67,18 +67,24 @@ class StationSeeder extends Seeder
      * Lamination Lines 1–4 at 500 / 500 / 1,000 / 100 kg/h, the two rotary
      * moulders at 250 — the mixers, 250 kg/h a ZM 500 and 500 a ZM 1100 (also
      * their preparations' capacities, CapacitySeeder), the pasteurizing
-     * tunnel at 400 cans/min, and the wafer line's six as given, at the
-     * user's word (kg/hour: oven 11, cream machine 10, refrigeration 90,
-     * cutter 0.45, dough mixer 65, cream mixer 220 — the two mixers' also
-     * their preparations' capacities). So the formers, not the wrappers or
-     * the oven, set the speed of Lines 01–04 and 06, and the cream machine
-     * the Wafer Line's (Super Wafer: 375 boxes an hour on its packers before,
-     * about 8 now); Line 05 stays on its wrappers. The wafer figures don't
-     * square with the oven's 40 sheets a minute (11 kg/h is ~4.6 g a sheet)
-     * or with each other — the factory's to confirm. In the notes only:
-     * - the taping machines' 19 — metres a minute, the belt's speed, not
-     *   boxes; three or four belts a line box far faster than its wrappers
-     *   wrap at any box length, so no rate gives the same line speed;
+     * tunnel at 400 cans/min, and — as given, at the user's word — the wafer
+     * line's six (kg/hour: oven 11, cream machine 10, refrigeration 90,
+     * cutter 0.45, dough mixer 65, cream mixer 220; the two mixers' also
+     * their preparations' capacities) and the taping machines' 19.
+     *
+     * The taping machines' 19 was given in metres a minute, the belt's speed.
+     * It's counted as boxes a minute — the rate is in the stage's own unit
+     * (the 8th value, rate_in_stage_unit), not the packet the Packaging
+     * stage's box is made of — which takes about a metre of belt a box. That
+     * way taping is faster than the rest of every biscuit line, so the
+     * formers set the speed of Lines 01–04 and 06 (Super Maria 48×40: 236.74
+     * boxes an hour on 01 and 02, 118.37 on 03 and 04, 47.35 on 06) and the
+     * wrappers Line 05's (337.5). Counted as packets, taping was the slowest
+     * step everywhere (71.25 boxes an hour on Line 01). On the Wafer Line the
+     * cream machine is the slowest (Super Wafer: 375 boxes an hour on its
+     * packers before, 8.33 now). The wafer figures don't square with the
+     * oven's 40 sheets a minute (11 kg/h is ~4.6 g a sheet) or with each
+     * other — the factory's to confirm. In the notes only:
      * - the tanks' kg, the wafer oven's sheets a minute, the refrigeration's
      *   sheets held and the cutter's cuts a minute, from the drawings.
      * Cavana 03 has no label in its drawing; its sheet figure stays.
@@ -94,8 +100,8 @@ class StationSeeder extends Seeder
      * updates in place. Each listed line ends up with exactly its machines
      * here, in this order; lines not listed are left alone.
      *
-     * @var array<int, array{0: string, 1: string, 2: ?string, 3: ?float, 4: string, 5: ?string, 6: string}>
-     *      id => [name, type, manufacturer, rate, per (hour|minute), notes, factory]
+     * @var array<int, array{0: string, 1: string, 2: ?string, 3: ?float, 4: string, 5: ?string, 6: string, 7?: bool}>
+     *      id => [name, type, manufacturer, rate, per (hour|minute), notes, factory, rate in the stage's own unit (default false)]
      */
     public const STATIONS = [
         // ── Massa Tomate ────────────────────────────────────────────────────
@@ -175,24 +181,24 @@ class StationSeeder extends Seeder
         93 => ['AF300 Flow Wrap', 'Packing', null, 100, 'minute', 'The wafer line\'s Packing 02: "… AF300 FLOW" in its drawing (the make\'s name too small to read), not in the equipment sheet. 100–110 pcs/min (drawing).', 'bolacha'],
 
         // ── Bolacha: taping machines, one per wrapper or pair ───────────────
-        75 => ['Line 01 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        76 => ['Line 01 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        77 => ['Line 01 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        78 => ['Line 02 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        79 => ['Line 02 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        80 => ['Line 02 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        81 => ['Line 03 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        82 => ['Line 03 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        83 => ['Line 03 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        84 => ['Line 03 Taping Machine 4', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        85 => ['Line 04 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        86 => ['Line 04 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        87 => ['Line 05 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        88 => ['Line 05 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        89 => ['Line 05 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        90 => ['Line 06 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        91 => ['Wafer Taping Machine 1', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
-        92 => ['Wafer Taping Machine 2', 'Packaging', 'MH-FJ-1AW', null, 'minute', self::TAPING, 'bolacha'],
+        75 => ['Line 01 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        76 => ['Line 01 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        77 => ['Line 01 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        78 => ['Line 02 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        79 => ['Line 02 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        80 => ['Line 02 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        81 => ['Line 03 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        82 => ['Line 03 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        83 => ['Line 03 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        84 => ['Line 03 Taping Machine 4', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        85 => ['Line 04 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        86 => ['Line 04 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        87 => ['Line 05 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        88 => ['Line 05 Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        89 => ['Line 05 Taping Machine 3', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        90 => ['Line 06 Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        91 => ['Wafer Taping Machine 1', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
+        92 => ['Wafer Taping Machine 2', 'Packaging', 'MH-FJ-1AW', 19, 'minute', self::TAPING, 'bolacha', true],
     ];
 
     /**
@@ -211,7 +217,7 @@ class StationSeeder extends Seeder
     private const PAKONA    = '55–60 pcs/min (sheet and Line 06\'s drawing) · vertical folding · BOPP, tape, box, ribbon.';
     private const ZM_500    = '250 kg a batch (sheet). 250 kg/h (factory\'s sheet, 2026-12-01).';
     private const ZM_1100   = '500 kg a batch (sheet). 500 kg/h (factory\'s sheet, 2026-12-01).';
-    private const TAPING    = 'Tapes the boxes shut. Model MH-FJ-1AW (drawings). 19 metres/minute (factory\'s sheet, 2026-12-01) — the belt\'s speed, not boxes; a line\'s taping machines box far faster than its wrappers wrap, so no rate.';
+    private const TAPING    = 'Tapes the boxes shut. Model MH-FJ-1AW (drawings). 19 (factory\'s sheet, 2026-12-01), given in metres/minute — the belt\'s speed — and counted as 19 boxes a minute, the stage\'s own unit: about a metre of belt a box, gap included.';
     private const WAFER     = ' kg/h (factory\'s sheet, 2026-12-01), entered as given: the wafer line\'s figures don\'t square with the oven\'s 40 sheets/minute or with each other — to confirm with the factory.';
 
     /** line id => its stations, in the order the product passes them (each stage's machines top to bottom in its drawing). */
@@ -260,7 +266,8 @@ class StationSeeder extends Seeder
         }
 
         DB::transaction(function () {
-            foreach (self::STATIONS as $id => [$name, $type, $manufacturer, $rate, $period, $notes, $factory]) {
+            foreach (self::STATIONS as $id => $row) {
+                [$name, $type, $manufacturer, $rate, $period, $notes, $factory] = $row;
                 [$departmentId, $factoryId] = self::FACTORIES[$factory];
 
                 $station = Station::withTrashed()->firstOrNew(['id' => $id]);
@@ -272,6 +279,7 @@ class StationSeeder extends Seeder
                     'manufacturer'    => $manufacturer,
                     'rate'            => $rate,
                     'rate_period'     => $period,
+                    'rate_in_stage_unit' => $row[7] ?? false,
                     'notes'           => $notes,
                 ]);
                 $station->deleted_at = null;

@@ -142,11 +142,14 @@ class LineStations extends Component
         $summary = $chosen->groupBy('station_type_id')->map(function ($group) {
             $rated = $group->filter(fn(Station $station) => $station->hourlyRate() !== null);
 
+            // Rates in the basic unit and rates in the stage's own unit (a box
+            // sealer's boxes) can't be added here — the stage converts them.
             return [
-                'type'     => $group->first()->type?->name,
-                'count'    => $group->count(),
-                'rated'    => $rated->count(),
-                'per_hour' => $rated->sum(fn(Station $station) => $station->hourlyRate()),
+                'type'           => $group->first()->type?->name,
+                'count'          => $group->count(),
+                'rated'          => $rated->count(),
+                'per_hour'       => $rated->reject(fn(Station $station) => $station->rate_in_stage_unit)->sum(fn(Station $station) => $station->hourlyRate()),
+                'per_hour_stage' => $rated->filter(fn(Station $station) => $station->rate_in_stage_unit)->sum(fn(Station $station) => $station->hourlyRate()),
             ];
         })->values();
 

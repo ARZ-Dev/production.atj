@@ -131,7 +131,8 @@ class LineRunService
     /**
      * Each stage with the line's stations of its type and how many batches an
      * hour they take together, and the slowest stage — the line's rate. A
-     * stage's stations share the work, so their rates add up; one without a
+     * stage's stations share the work, so their rates add up, each in the
+     * basic unit (Station::basicHourlyRate()); one without a
      * rate adds nothing, and a stage whose stations have none (or that has no
      * station on the line) doesn't limit it. $downStationId takes that
      * station out (a station stop): its stage runs on the others, or stops.
@@ -152,11 +153,15 @@ class LineRunService
                 $missing[] = $stage->name;
             }
 
-            $rated  = $own->filter(fn(Station $station) => $station->hourlyRate() !== null);
-            $up     = $rated->reject(fn(Station $station) => $downStationId && $station->id === $downStationId);
-            $hourly = $rated->isNotEmpty() ? (float) $up->sum(fn(Station $station) => $station->hourlyRate()) : null;
-            $basic  = (float) $stage->output_quantity * $this->stageFormula($recipe, $stage);
-            $perBph = $hourly !== null && $basic > 0 ? $hourly / $basic : null;
+            // Each machine in the basic unit: a rate in the stage's own unit
+            // (a box sealer's boxes) times the unit's formula.
+            $formula = $this->stageFormula($recipe, $stage);
+            $rated   = $own->filter(fn(Station $station) => $station->hourlyRate() !== null);
+            $up      = $rated->reject(fn(Station $station) => $downStationId && $station->id === $downStationId);
+            $hourly  = $rated->isNotEmpty() ? (float) $up->sum(fn(Station $station) => $station->basicHourlyRate($formula)) : null;
+            $basic   = (float) $stage->output_quantity * $formula;
+            $perBph  = $hourly !== null && $basic > 0 ? $hourly / $basic : null;
+            $unit    = $rated->contains(fn(Station $station) => $station->rate_in_stage_unit) ? $this->stageUnit($recipe, $stage) : null;
 
             $rows[] = [
                 'stage_id'         => $stage->id,
@@ -164,7 +169,7 @@ class LineRunService
                 'station_ids'      => $own->pluck('id')->all(),
                 'station'          => $own->pluck('name')->implode(', ') ?: null,
                 'machines'         => $own->count() ?: null,
-                'rate_label'       => $this->stageRateLabel($rated, $own->count()),
+                'rate_label'       => $this->stageRateLabel($rated, $own->count(), $formula, $unit),
                 'batches_per_hour' => $perBph,
             ];
 
@@ -211,17 +216,21 @@ class LineRunService
         return $stage->output_item_unit_id ? ($this->unitName((int) $recipe->item_id, $stage->output_item_unit_id) ?? 'units') : 'kg';
     }
 
-    /** "1,200/h", "2 × 90/min", or the sum when their rates differ. */
-    protected function stageRateLabel(Collection $rated, int $count): ?string
+    /**
+     * "1,200/h", "2 × 90/min", "3 × 19/min in 48X40GR" (rates in the stage's
+     * own unit, $unit), or the sum per hour in the basic unit when their
+     * rates differ.
+     */
+    protected function stageRateLabel(Collection $rated, int $count, float $formula = 1.0, ?string $unit = null): ?string
     {
         if ($rated->isEmpty()) {
             return null;
         }
 
-        $labels = $rated->map(fn(Station $station) => $station->rateLabel())->unique();
+        $labels = $rated->map(fn(Station $station) => $station->rateLabel($unit))->unique();
         $label  = $labels->count() === 1
             ? ($rated->count() > 1 ? $rated->count() . ' × ' : '') . $labels->first()
-            : $this->formatNumber($rated->sum(fn(Station $station) => $station->hourlyRate())) . '/h';
+            : $this->formatNumber($rated->sum(fn(Station $station) => $station->basicHourlyRate($formula))) . '/h';
 
         return $label . ($rated->count() < $count ? ' (' . $rated->count() . ' of ' . $count . ' rated)' : '');
     }

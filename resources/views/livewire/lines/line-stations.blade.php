@@ -135,7 +135,14 @@
                             <div class="text-muted">
                                 {{ $type['count'] }} {{ str('station')->plural($type['count']) }}
                                 @if($type['rated'])
-                                    · {{ $fmt($type['per_hour']) }}/h together{{ $type['rated'] < $type['count'] ? ' (' . $type['rated'] . ' rated)' : '' }}
+                                    @if(!$type['per_hour_stage'])
+                                        · {{ $fmt($type['per_hour']) }}/h together
+                                    @elseif(!$type['per_hour'])
+                                        · {{ $fmt($type['per_hour_stage']) }}/h together, in its stage's unit
+                                    @else
+                                        · {{ $fmt($type['per_hour']) }}/h + {{ $fmt($type['per_hour_stage']) }}/h in its stage's unit
+                                    @endif
+                                    {{ $type['rated'] < $type['count'] ? '(' . $type['rated'] . ' rated)' : '' }}
                                 @else
                                     · no rate
                                 @endif
