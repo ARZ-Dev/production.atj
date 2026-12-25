@@ -1,191 +1,193 @@
-{{-- End of a line run: what each station counted, its rejects and where they
-     go, its leftovers, and what was used of each material. "Check figures"
-     works it out without saving; End checks again and moves the stock.
-     Rejects, leftovers and the tolerance are hidden while
+{{-- End of a line run, in the order it's worked out: what the line made, what
+     it used (put in − left over = used), and what that does to the stock. The
+     figures follow the typing in the browser (Alpine "runEndForm" in
+     plan-board.blade.php); LineRunService::settle() works them out again on End.
+     Rejects, stage leftovers and the tolerance are hidden while
      LineRunService::LOSS_FIELDS is off. --}}
 @php
-    $fmt    = fn($n, $dp = 3) => $n === null || $n === '' ? '—' : ($dp > 0 ? rtrim(rtrim(number_format((float) $n, $dp), '0'), '.') : number_format((float) $n));
-    $check  = $runEndCheck;
-    $losses = \App\Services\LineRunService::LOSS_FIELDS;
+    $losses     = \App\Services\LineRunService::LOSS_FIELDS;
+    $stageRows  = $runEnd['stages'] ?? [];
+    $lastKey    = array_key_last($stageRows);
+    $last       = $stageRows[$lastKey] ?? null;
+    $others     = array_diff_key($stageRows, [$lastKey => null]);
+    $unit       = $eventAction['unit'];
+    $lastCount  = collect($eventAction['counts'])->last();
+    $endErrors  = $errors->has('runEnd') ? ($runEndCheck['errors'] ?? []) : [];
+    $openOthers = $losses || $endErrors || collect($others)->keys()->contains(fn($key) => $errors->has("runEnd.stages.{$key}.made"));
 @endphp
 
-<div class="alert alert-info py-2 px-3 mb-3" style="font-size: 12px;">
-    <i class="bi bi-diagram-3 me-1"></i>
-    Planned <strong>{{ $fmt($eventAction['planned']) }} {{ $eventAction['unit'] }}</strong> on <strong>{{ $eventAction['line_name'] }}</strong>.
-    Enter what the counters and the scale say. A station you don't count is worked out from the next one.
-    @if($eventAction['mixes'])
-    Dough fed is filled in from the {{ $eventAction['mixes'] }} mix{{ $eventAction['mixes'] === 1 ? '' : 'es' }} that ended for this run.
-    @endif
-</div>
+<div x-data="runEndForm(@js(\App\Services\LineRunService::COUNT_SLACK), @js($losses ? $eventAction['tolerance'] : null))">
 
-@error('runEnd')
-<div class="alert alert-danger py-2 px-3" style="font-size: 12px;">{{ $message }}</div>
-@enderror
-
-<div class="fw-bold mb-1" style="font-size: 13px;"><i class="bi bi-diagram-3 me-1 text-primary"></i> Stations</div>
-<div class="table-responsive">
-<table class="table table-sm align-middle aqt-table mb-3 re-table" style="font-size: 12px;">
-    <thead>
-        <tr>
-            <th>Station</th>
-            <th style="width: 150px;">Made</th>
-            @if($losses)
-            <th style="width: 120px;">Rejects</th>
-            <th>Reject reason</th>
-            <th style="width: 150px;">Rejects go to</th>
-            <th style="width: 130px;">Left over → stock</th>
-            @endif
-        </tr>
-    </thead>
-    <tbody>
-        @foreach($runEnd['stages'] ?? [] as $key => $stage)
-        @php $figures = $check['stages'][$key] ?? null; @endphp
-        <tr wire:key="re-stage-{{ $key }}">
-            <td>
-                <div class="fw-semibold">{{ $stage['name'] }}</div>
-                <div class="text-muted" style="font-size: 11px;">{{ $stage['count_unit'] }}{{ $stage['is_last'] ? ' — into stock' : '' }}</div>
-            </td>
-            <td>
-                <input type="text" inputmode="decimal" class="form-control form-control-sm @error("runEnd.stages.{$key}.made") is-invalid @enderror"
-                    wire:model="runEnd.stages.{{ $key }}.made" placeholder="{{ $stage['is_last'] ? 'Required' : 'Counter, if any' }}">
-                @error("runEnd.stages.{$key}.made")<div class="invalid-feedback">{{ $message }}</div>@enderror
-                @if($figures && $figures['made_derived'])
-                <div class="text-muted" style="font-size: 11px;">worked out: {{ $fmt($figures['made']) }}</div>
-                @endif
-            </td>
-            @if($losses)
-            <td>
-                <input type="text" inputmode="decimal" class="form-control form-control-sm @error("runEnd.stages.{$key}.rejects") is-invalid @enderror"
-                    wire:model="runEnd.stages.{{ $key }}.rejects" placeholder="0">
-                @error("runEnd.stages.{$key}.rejects")<div class="invalid-feedback">{{ $message }}</div>@enderror
-            </td>
-            <td>
-                <input type="text" class="form-control form-control-sm" wire:model="runEnd.stages.{{ $key }}.reject_reason" placeholder="e.g. broken, burnt">
-            </td>
-            <td>
-                <select class="form-select form-select-sm" wire:model="runEnd.stages.{{ $key }}.reject_action">
-                    <option value="waste">Waste</option>
-                    @if($stage['can_rework'])
-                    <option value="rework">Rework → {{ $stage['rework_label'] }}</option>
-                    @endif
-                </select>
-            </td>
-            <td>
-                @if($stage['has_leftover'])
-                <input type="text" inputmode="decimal" class="form-control form-control-sm @error("runEnd.stages.{$key}.leftover") is-invalid @enderror"
-                    wire:model="runEnd.stages.{{ $key }}.leftover" placeholder="0">
-                @error("runEnd.stages.{$key}.leftover")<div class="invalid-feedback">{{ $message }}</div>@enderror
-                @else
-                <span class="text-muted">—</span>
-                @endif
-            </td>
-            @endif
-        </tr>
-        @endforeach
-    </tbody>
-</table>
-</div>
-
-<div class="fw-bold mb-1" style="font-size: 13px;"><i class="bi bi-box-seam me-1 text-primary"></i> Materials</div>
-<div class="table-responsive">
-<table class="table table-sm align-middle aqt-table mb-2 re-table" style="font-size: 12px;">
-    <thead>
-        <tr>
-            <th>Material</th>
-            <th class="text-end" style="width: 110px;">Recipe figure</th>
-            <th style="width: 120px;">Fed</th>
-            <th style="width: 190px;">Left on the line</th>
-            <th style="width: 120px;">Used</th>
-            <th class="text-end" style="width: 90px;">Variance</th>
-        </tr>
-    </thead>
-    <tbody>
-        @foreach($runEnd['inputs'] ?? [] as $key => $input)
-        @php $figures = $check['inputs'][$key] ?? null; @endphp
-        <tr wire:key="re-input-{{ $key }}">
-            <td>
-                <div>{{ $input['item_name'] }} <span class="text-muted">({{ $input['unit_name'] }})</span></div>
-                <div class="text-muted" style="font-size: 11px;">{{ $input['stage_name'] }}{{ $input['warehouse_name'] ? ' · ' . $input['warehouse_name'] : '' }}</div>
-            </td>
-            <td class="text-end">{{ $figures ? $fmt($figures['expected']) : '—' }}</td>
-            <td>
-                <input type="text" inputmode="decimal" class="form-control form-control-sm @error("runEnd.inputs.{$key}.fed") is-invalid @enderror"
-                    wire:model="runEnd.inputs.{{ $key }}.fed" placeholder="{{ $input['from_mixes'] ? '' : 'If measured' }}">
-            </td>
-            <td>
-                <div class="input-group input-group-sm">
-                    <input type="text" inputmode="decimal" class="form-control @error("runEnd.inputs.{$key}.left") is-invalid @enderror"
-                        wire:model="runEnd.inputs.{{ $key }}.left" placeholder="0">
-                    <select class="form-select" style="max-width: 90px;" wire:model="runEnd.inputs.{{ $key }}.left_action">
-                        <option value="keep">Keep</option>
-                        <option value="waste">Waste</option>
-                    </select>
-                </div>
-            </td>
-            <td>
-                <input type="text" inputmode="decimal" class="form-control form-control-sm @error("runEnd.inputs.{$key}.used") is-invalid @enderror"
-                    wire:model="runEnd.inputs.{{ $key }}.used" placeholder="{{ $figures ? $fmt($figures['used']) : 'Fed − left' }}">
-                @if($figures)
-                <div class="text-muted" style="font-size: 11px;">{{ ['entered' => 'as entered', 'fed' => 'fed − left', 'recipe' => 'recipe figure'][$figures['source']] }}</div>
-                @endif
-            </td>
-            <td class="text-end">
-                @if($figures && $figures['variance'] !== null)
-                <span class="{{ $figures['over_tolerance'] ? 'text-warning fw-semibold' : 'text-muted' }}">{{ $figures['variance'] > 0 ? '+' : '' }}{{ $fmt($figures['variance'], 1) }} %</span>
-                @else
-                <span class="text-muted">—</span>
-                @endif
-            </td>
-        </tr>
-        @endforeach
-    </tbody>
-</table>
-</div>
-<div class="text-muted mb-3" style="font-size: 11px;">
-    <i class="bi bi-info-circle me-1"></i>
-    Used = what you enter, else fed − left, else the recipe figure for what was made.
-    Dough left on the line is kept in its warehouse, or written off on a Waste.
-    @if($losses)
-    A material more than {{ $fmt($eventAction['tolerance'], 1) }} % off the recipe flags the run for review — it doesn't stop it.
-    @endif
-</div>
-
-<div class="d-flex align-items-center gap-2 mb-3">
-    <button type="button" class="btn btn-light-primary btn-sm" wire:click="checkRunEnd" wire:loading.attr="disabled" wire:target="checkRunEnd">
-        <i class="bi bi-calculator me-1"></i> Check figures
-    </button>
-    <span class="text-muted" style="font-size: 11px;">Works it out without saving. End checks again.</span>
-</div>
-
-@if($check)
-<div class="border rounded p-3 mb-3 {{ $check['errors'] ? 'border-danger' : '' }}" style="font-size: 12px;">
-    @if($check['errors'])
-    <div class="text-danger fw-semibold mb-1"><i class="bi bi-x-circle me-1"></i>These must be corrected before the run can end:</div>
-    <ul class="text-danger mb-2 ps-3">
-        @foreach($check['errors'] as $error)<li>{{ $error }}</li>@endforeach
+@if($endErrors)
+<div class="alert alert-danger py-2 px-3" style="font-size: 13px;">
+    <div class="fw-semibold"><i class="bi bi-x-circle me-1"></i>The run can't end yet:</div>
+    <ul class="mb-0 ps-3">
+        @foreach($endErrors as $error)<li>{{ $error }}</li>@endforeach
     </ul>
-    @else
-    <div class="text-success fw-semibold mb-1"><i class="bi bi-check-circle me-1"></i>The counts balance.</div>
-    @endif
-    <div>
-        Into stock: <strong>{{ $fmt($check['output']) }} {{ $eventAction['unit'] }}</strong>
-        of {{ $fmt($check['planned']) }} planned
-        @if($check['planned'] > 0)({{ $fmt($check['output'] / $check['planned'] * 100, 1) }} %)@endif.
-    </div>
-    @if($check['flagged'])
-    <div class="text-warning mt-1"><i class="bi bi-flag me-1"></i>A material is off the recipe by more than the tolerance — the run will be flagged for review.</div>
-    @endif
 </div>
 @endif
 
-<div class="row g-3 mt-0">
-    <div class="col-md-6">
-        <label class="form-label">End Time <span class="text-danger">*</span></label>
-        <input type="datetime-local" class="form-control @error('actionTime') is-invalid @enderror" wire:model="actionTime">
-        @error('actionTime')<div class="invalid-feedback">{{ $message }}</div>@enderror
+{{-- 1. Made --}}
+<section class="re-step">
+    <div class="re-step-title"><span class="re-step-no">1</span> What did the line make?</div>
+    <div class="re-made">
+        <div class="input-group">
+            <input type="text" inputmode="decimal" id="re-made" aria-label="Made ({{ $unit }})"
+                class="form-control @error("runEnd.stages.{$lastKey}.made") is-invalid @enderror"
+                wire:model="runEnd.stages.{{ $lastKey }}.made" placeholder="How many?">
+            <span class="input-group-text">× {{ $unit }}</span>
+        </div>
+        <div class="re-made-of">
+            of <strong x-text="fmt({{ (float) $eventAction['planned'] }})"></strong> planned
+            <span x-show="figures.made !== null" x-text="'(' + fmt(figures.made / {{ (float) $eventAction['planned'] ?: 1 }} * 100, 1) + ' %)'" style="display: none;"></span>
+        </div>
     </div>
-    <div class="col-12">
-        <label class="form-label">Notes</label>
-        <textarea class="form-control" rows="2" wire:model="actionNotes" placeholder="Optional notes about the run…"></textarea>
+    @error("runEnd.stages.{$lastKey}.made")<div class="text-danger re-hint">{{ $message }}</div>@enderror
+    <div class="re-hint">
+        {{ $losses ? 'Counted at' : 'Good ones only, counted after' }} {{ $last['name'] ?? 'the last station' }}@if($eventAction['fg_name']). They go into stock in {{ $eventAction['fg_name'] }}@endif.
+        @if($lastCount)Filled in from the last count, at {{ $lastCount['at'] }}.@endif
     </div>
+
+    @if($losses && $last)
+    <div class="row g-2 mt-1">
+        @include('livewire.plans.partials._run-end-losses', ['key' => $lastKey, 'stage' => $last])
+    </div>
+    @endif
+
+    @if($others)
+    {{-- Keeps its fold across re-renders; the key replaces it, opened, when End refuses a counter. --}}
+    <details class="re-more" wire:ignore.self wire:key="re-more-{{ $openOthers ? 'open' : 'fold' }}" @if($openOthers) open @endif>
+        <summary>Other stations' counters <span class="text-muted fw-normal">(optional)</span></summary>
+        <div class="re-hint mb-2">
+            Only a cross-check, for stations with a counter you read. Left blank, a station is worked out from what was made.
+        </div>
+        @foreach($others as $key => $stage)
+        <div class="re-counter" wire:key="re-stage-{{ $key }}">
+            <label class="re-counter-name" for="re-stage-{{ $key }}">{{ $stage['name'] }}</label>
+            <div class="input-group input-group-sm re-counter-input">
+                <input type="text" inputmode="decimal" id="re-stage-{{ $key }}"
+                    class="form-control @error("runEnd.stages.{$key}.made") is-invalid @enderror"
+                    x-bind:class="stage('{{ $key }}').off && 'border-danger'"
+                    wire:model="runEnd.stages.{{ $key }}.made"
+                    x-bind:placeholder="figures.made === null ? '' : fmt(stage('{{ $key }}').needs)">
+                <span class="input-group-text">{{ $stage['count_unit'] }}</span>
+            </div>
+            <div class="re-hint text-danger" x-show="stage('{{ $key }}').off" style="display: none;">
+                Should be <span x-text="fmt(stage('{{ $key }}').needs)"></span> for what the next station made. Correct it, or leave it blank.
+            </div>
+            @error("runEnd.stages.{$key}.made")<div class="text-danger re-hint">{{ $message }}</div>@enderror
+            @if($losses)
+            <div class="row g-2 w-100">
+                @include('livewire.plans.partials._run-end-losses', ['key' => $key, 'stage' => $stage])
+            </div>
+            @endif
+        </div>
+        @endforeach
+    </details>
+    @endif
+</section>
+
+{{-- 2. Used --}}
+<section class="re-step">
+    <div class="re-step-title"><span class="re-step-no">2</span> What did it use?</div>
+    <div class="re-hint mb-2">
+        Worked out from the recipe for you. Only change what you weighed or measured.
+    </div>
+    <div class="table-responsive">
+    <table class="table table-sm align-top mb-0 re-table">
+        <thead>
+            <tr>
+                <th>Material</th>
+                <th class="re-col-in">Put in</th>
+                <th class="re-op" aria-hidden="true">−</th>
+                <th class="re-col-left">Left over</th>
+                <th class="re-op" aria-hidden="true">=</th>
+                <th class="re-col-used">Used</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($runEnd['inputs'] ?? [] as $key => $input)
+            @php $store = $input['warehouse_name'] ?: 'its warehouse'; @endphp
+            <tr wire:key="re-input-{{ $key }}">
+                <td>
+                    <div class="fw-semibold">{{ $input['item_name'] }}</div>
+                    <div class="re-hint">{{ $input['unit_name'] }} · used at {{ $input['stage_name'] }}</div>
+                </td>
+                <td>
+                    <input type="text" inputmode="decimal" aria-label="{{ $input['item_name'] }}: put in"
+                        class="form-control form-control-sm re-auto @error("runEnd.inputs.{$key}.fed") is-invalid @enderror"
+                        wire:model="runEnd.inputs.{{ $key }}.fed"
+                        x-bind:placeholder="figures.made === null ? '' : fmt(input('{{ $key }}').putIn)">
+                    @error("runEnd.inputs.{$key}.fed")<div class="text-danger re-hint">{{ $message }}</div>@enderror
+                    <div class="re-hint" x-text="input('{{ $key }}').measured ? @js($input['from_mixes'] ? 'from the mixes, or as you typed' : 'as you typed') : 'from the recipe'"></div>
+                </td>
+                <td class="re-op" aria-hidden="true">−</td>
+                <td>
+                    <input type="text" inputmode="decimal" aria-label="{{ $input['item_name'] }}: left over"
+                        class="form-control form-control-sm @error("runEnd.inputs.{$key}.left") is-invalid @enderror"
+                        wire:model="runEnd.inputs.{{ $key }}.left" placeholder="0">
+                    @error("runEnd.inputs.{$key}.left")<div class="text-danger re-hint">{{ $message }}</div>@enderror
+                    <select class="form-select form-select-sm mt-1" aria-label="{{ $input['item_name'] }}: what happens to what is left over"
+                        wire:model="runEnd.inputs.{{ $key }}.left_action"
+                        x-show="input('{{ $key }}').left > 0" style="display: none;">
+                        <option value="keep">Keep in {{ $store }}</option>
+                        <option value="waste">Throw away</option>
+                    </select>
+                </td>
+                <td class="re-op" aria-hidden="true">=</td>
+                <td>
+                    <div class="re-used" x-bind:class="input('{{ $key }}').used < 0 && 'text-danger'" x-text="input('{{ $key }}').used === null ? '—' : fmt(input('{{ $key }}').used)">—</div>
+                    <div class="re-hint" x-bind:class="input('{{ $key }}').over && 'text-warning fw-semibold'" x-text="compared('{{ $key }}')"></div>
+                </td>
+            </tr>
+            @endforeach
+        </tbody>
+    </table>
+    </div>
+</section>
+
+{{-- 3. When --}}
+<section class="re-step">
+    <div class="re-step-title"><span class="re-step-no">3</span> When did it end?</div>
+    <div class="row g-3">
+        <div class="col-md-5">
+            <label class="form-label" for="re-ended">End Time <span class="text-danger">*</span></label>
+            <input type="datetime-local" id="re-ended" class="form-control @error('actionTime') is-invalid @enderror" wire:model="actionTime">
+            @error('actionTime')<div class="invalid-feedback">{{ $message }}</div>@enderror
+        </div>
+        <div class="col-md-7">
+            <label class="form-label" for="re-notes">Notes</label>
+            <textarea id="re-notes" class="form-control" rows="1" wire:model="actionNotes" placeholder="Optional"></textarea>
+        </div>
+    </div>
+</section>
+
+{{-- What End does --}}
+<div class="re-result" aria-live="polite">
+    <div class="fw-semibold mb-1">When you press End Run</div>
+    <div class="text-muted" x-show="figures.made === null">Enter what the line made, and the stock changes show here.</div>
+    <div class="text-danger" x-show="figures.blocked" style="display: none;">Correct the figure in red first.</div>
+    <div x-show="figures.made !== null && !figures.blocked" style="display: none;">
+        @if($eventAction['fg_name'])
+        <div><i class="bi bi-plus-circle-fill text-success me-1"></i><strong x-text="fmt(figures.good)"></strong> × {{ $unit }} added to {{ $eventAction['fg_name'] }}</div>
+        @else
+        <div class="text-danger"><i class="bi bi-exclamation-circle me-1"></i>The line has no finished goods warehouse, so what was made isn't added to any stock.</div>
+        @endif
+        @foreach($runEnd['inputs'] ?? [] as $key => $input)
+        @php $f = "input('{$key}')"; @endphp
+        @if($input['warehouse_name'])
+        <div wire:key="re-out-{{ $key }}" x-show="{{ $f }}.used > 0">
+            <i class="bi bi-dash-circle-fill text-danger me-1"></i><strong x-text="fmt({{ $f }}.used)"></strong> {{ $input['unit_name'] }} {{ $input['item_name'] }} taken from {{ $input['warehouse_name'] }}
+        </div>
+        <div wire:key="re-waste-{{ $key }}" x-show="{{ $f }}.left > 0 && {{ $f }}.waste" style="display: none;">
+            <i class="bi bi-trash-fill text-danger me-1"></i><strong x-text="fmt({{ $f }}.left)"></strong> {{ $input['unit_name'] }} {{ $input['item_name'] }} taken from {{ $input['warehouse_name'] }} as waste
+        </div>
+        @else
+        <div wire:key="re-out-{{ $key }}" class="text-danger"><i class="bi bi-exclamation-circle me-1"></i>The line has no warehouse for {{ $input['item_name'] }}, so it isn't taken from any stock.</div>
+        @endif
+        @endforeach
+        <div class="text-warning" x-show="figures.flagged" style="display: none;"><i class="bi bi-flag me-1"></i>A material is off the recipe by more than the tolerance, so the run is marked for review.</div>
+    </div>
+</div>
+
 </div>

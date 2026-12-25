@@ -10,6 +10,7 @@ use App\Models\Plan;
 use App\Models\Recipe;
 use App\Services\ApiService;
 use App\Services\InventoryService;
+use App\Services\LaneScheduleService;
 use App\Services\LineRunService;
 use App\Services\PlanCarryOverService;
 use App\Services\RecipeDurationService;
@@ -462,7 +463,15 @@ class EventCreate extends Component
             $rules["events.{$index}.item_id"]        = "{$requiredIfRecipe}|integer";
             $rules["events.{$index}.recipe_type_id"] = 'nullable|integer|exists:recipe_types,id';
             $rules["events.{$index}.recipe_id"]      = "{$requiredIfRecipe}|integer|exists:recipes,id";
-            $rules["events.{$index}.batch_count"]    = "{$requiredIfRecipe}|string|max:255";
+            $rules["events.{$index}.batch_count"]    = [$requiredIfRecipe, 'string', 'max:255'];
+
+            // It multiplies what Start takes from stock, so it has to be read
+            // the way it was meant ("2,5" would count as 25).
+            if ($hasRecipe && !$this->rowStarted($index)) {
+                $rules["events.{$index}.batch_count"][] = 'regex:/^(\d+|[1-9]\d{0,2}(,\d{3})+)(\.\d+)?$/';
+                $rules["events.{$index}.batch_count"][] = fn($attribute, $value, $fail) =>
+                    (float) str_replace(',', '', (string) $value) > 0 ?: $fail('Batch number must be more than 0.');
+            }
         }
 
         return $rules;
@@ -475,7 +484,36 @@ class EventCreate extends Component
         'events.*.item_id.required'        => 'Item is required.',
         'events.*.recipe_id.required'      => 'Recipe is required.',
         'events.*.batch_count.required'    => 'Batch number is required.',
+        'events.*.batch_count.regex'       => 'Enter the batch number as a number, e.g. 3 or 2.5.',
     ];
+
+    /**
+     * A placed event that now runs longer can't run into the next one on its
+     * preparation or line. One that doesn't get longer is left alone, so an
+     * overlap from before this rule doesn't block editing the rest of it.
+     */
+    private function assertLaneStaysFree(array $event, ?string $toTime): void
+    {
+        if (empty($event['id']) || empty($event['placeable_id']) || empty($event['from_time_raw'])) {
+            return;
+        }
+
+        $end = fn($to) => $to
+            ? Carbon::parse($to)
+            : Carbon::parse($event['from_time_raw'])->addMinutes(LaneScheduleService::DEFAULT_MINUTES);
+
+        if ($end($toTime)->lte($end(Event::whereKey($event['id'])->value('to_time')))) {
+            return;
+        }
+
+        $lanes = app(LaneScheduleService::class);
+        $other = $lanes->conflict($event['placeable_type'], (int) $event['placeable_id'], $event['from_time_raw'], $toTime, [(int) $event['id']]);
+
+        if ($other) {
+            throw new \RuntimeException('it would now run until ' . $end($toTime)->format('d M H:i')
+                . ', but its lane is taken by ' . $lanes->describe($other) . '. Move one of them on the board first.');
+        }
+    }
 
     /**
      * For an event that's already placed on the calendar, recompute its
@@ -590,6 +628,9 @@ class EventCreate extends Component
                 );
 
                 $data['to_plan_id'] = $toPlanId;
+
+                $this->assertLaneStaysFree($event, $data['to_time']);
+
                 $createdPlans       = $createdPlans->merge($created);
 
                 if (!empty($event['id'])) {

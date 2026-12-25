@@ -11,9 +11,13 @@
               $showAvailable (bool, default false) — add an "In Stock" column
               showing what the source warehouse currently has. Display only:
               the start is still validated against a fresh read on submit.
+              Rows whose used quantity exceeds it turn red, live while typing
+              (the data-stock-* handler in plan-board.blade.php); an item
+              listed twice counts together, as the start check does.
               $showPerBatch (bool, default false) — add a "Per Batch" column
               and spell out "per batch × batches" under the total, for
-              produced quantities that scale with the event's batch count.
+              recipe quantities that scale with the event's batch count.
+              $totalLabel (string, default "Total Qty" / "Original Qty").
               $keyPrefix (string, default $model) — wire:key prefix, for a
               modal that draws one $model as several tables (a linked pair).
               $handoffMode ('skip' | 'record', default 'skip') + $handoffNote —
@@ -43,6 +47,16 @@
         + ($showPerBatch ? 1 : 0)
         + ($showOriginal ? 2 : 0);
 
+    $stockKey = fn(array $row) => implode(':', [$row['warehouse_id'] ?? 0, $row['item_id'] ?? 0, $row['item_unit_id'] ?? 0]);
+
+    // Used per warehouse + item + unit, to compare with what's in stock.
+    $usedOf = [];
+    if ($showAvailable) {
+        foreach ($rows as $row) {
+            $usedOf[$stockKey($row)] = ($usedOf[$stockKey($row)] ?? 0) + (float) ($row['actual_quantity'] ?? 0);
+        }
+    }
+
     $groups = [];
     foreach ($rows as $i => $row) {
         $groupName = $row['item_type_name'] ?? 'Other';
@@ -62,7 +76,7 @@
                 <th style="width: 120px;">Per Batch</th>
                 @endif
                 @if($showOriginal)
-                <th style="width: 130px;">{{ $showPerBatch ? 'Total Qty' : 'Original Qty' }}</th>
+                <th style="width: 130px;">{{ $totalLabel ?? ($showPerBatch ? 'Total Qty' : 'Original Qty') }}</th>
                 @endif
                 <th style="width: 150px;">{{ $actualLabel }}</th>
                 @if($showOriginal)
@@ -82,8 +96,14 @@
             @php
                 $handoff     = !empty($row['handoff']);
                 $skipHandoff = $handoff && $handoffMode === 'skip';
+
+                $available = $showAvailable ? ($row['available_quantity'] ?? null) : null;
+                $short     = $available !== null && !$skipHandoff
+                    ? max(0, round($usedOf[$stockKey($row)] - max($available, 0), 4))
+                    : 0;
             @endphp
-            <tr wire:key="{{ $model }}-row-{{ $i }}" class="{{ $handoff ? 'aqt-row--handoff' : '' }}">
+            <tr wire:key="{{ $model }}-row-{{ $i }}" class="{{ $handoff ? 'aqt-row--handoff' : '' }} {{ $short > 0 ? 'aqt-row--short' : '' }}"
+                @if($available !== null && !$skipHandoff) data-stock-key="{{ $stockKey($row) }}" data-stock-available="{{ max($available, 0) }}" @endif>
                 <td>
                     {{ $row['item_name'] ?? '—' }}
                     @if($handoff && $handoffNote)
@@ -92,7 +112,6 @@
                 </td>
                 <td>{{ $row['unit_name'] ?? '—' }}</td>
                 @if($showAvailable)
-                @php $available = $row['available_quantity'] ?? null; @endphp
                 <td>
                     @if($skipHandoff)
                     <span class="aqt-stock aqt-stock--unknown" title="Passed straight between the two events — not held in any warehouse.">Not stocked</span>
@@ -106,6 +125,9 @@
                     @endif
                     @if($row['warehouse_name'] ?? null)
                     <div class="aqt-stock-where" title="{{ $row['warehouse_name'] }}">{{ $row['warehouse_name'] }}</div>
+                    @endif
+                    @if($available !== null && !$skipHandoff)
+                    <div class="aqt-stock-short"><i class="bi bi-exclamation-triangle-fill"></i> <span data-stock-short>{{ $short > 0 ? format_quantity($short) : '' }}</span> short</div>
                     @endif
                 </td>
                 @endif

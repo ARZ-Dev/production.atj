@@ -143,7 +143,7 @@
                                 wire:click.stop="showEventHistory({{ $event->id }})"
                                 wire:loading.attr="disabled" wire:target="showEventHistory"
                                 title="Status history">
-                                <i class="bi bi-clock-history"></i>
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'clock-history', 'call' => "showEventHistory({$event->id})"])
                             </button>
                             @if($isCarryOver)
                             <span class="text-muted" style="font-size: 11px;" title="Manage this event from the previous day's plan">—</span>
@@ -156,13 +156,13 @@
                                 wire:click.stop="openHourlyCount({{ $event->id }})"
                                 wire:loading.attr="disabled" wire:target="openHourlyCount"
                                 title="Record the last station's counter against the hour's target">
-                                <i class="bi bi-speedometer2"></i> Count
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'speedometer2', 'call' => "openHourlyCount({$event->id})"]) Count
                             </button>
                             <button type="button" class="btn btn-light-warning btn-sm"
                                 wire:click.stop="openPauseActivities({{ $event->id }})"
                                 wire:loading.attr="disabled" wire:target="openPauseActivities"
                                 title="{{ $statusKey === 'paused' ? 'The line is stopped — record what is done meanwhile, or end a station stop' : 'A station stopped, or the whole line' }}">
-                                <i class="bi bi-exclamation-octagon"></i> Stop
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'exclamation-octagon', 'call' => "openPauseActivities({$event->id})"]) Stop
                                 @if($event->has_open_emergencies ?? false)
                                 <span class="badge bg-danger ms-1">!</span>
                                 @endif
@@ -172,7 +172,7 @@
                                 wire:click.stop="openPauseActivities({{ $event->id }})"
                                 wire:loading.attr="disabled" wire:target="openPauseActivities"
                                 title="{{ $statusKey === 'paused' ? 'Record emergency events during this pause (cleaning, maintenance, …)' : 'This event still has ongoing emergency events — end them here' }}">
-                                <i class="bi bi-exclamation-triangle"></i> Emergency
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'exclamation-triangle', 'call' => "openPauseActivities({$event->id})"]) Emergency
                                 @if($event->has_open_emergencies ?? false)
                                 <span class="badge bg-danger ms-1">!</span>
                                 @endif
@@ -187,7 +187,7 @@
                                 <button type="button" class="btn btn-light-success btn-sm"
                                     wire:click.stop="updateEventStatus({{ $event->id }}, 'start')"
                                     wire:loading.attr="disabled" wire:target="updateEventStatus">
-                                    <i class="bi bi-play-fill"></i> Start
+                                    @include('livewire.plans.partials._busy-icon', ['icon' => 'play-fill', 'call' => "updateEventStatus({$event->id}, 'start')"]) Start
                                 </button>
                                 @endif
                             @elseif($statusKey === 'in_progress')
@@ -196,24 +196,24 @@
                             <button type="button" class="btn btn-light-warning btn-sm"
                                 wire:click.stop="updateEventStatus({{ $event->id }}, 'pause')"
                                 wire:loading.attr="disabled" wire:target="updateEventStatus">
-                                <i class="bi bi-pause-fill"></i> Pause
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'pause-fill', 'call' => "updateEventStatus({$event->id}, 'pause')"]) Pause
                             </button>
                             @endunless
                             <button type="button" class="btn btn-light-danger btn-sm"
                                 wire:click.stop="updateEventStatus({{ $event->id }}, 'terminate')"
                                 wire:loading.attr="disabled" wire:target="updateEventStatus">
-                                <i class="bi bi-stop-fill"></i> End
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'stop-fill', 'call' => "updateEventStatus({$event->id}, 'terminate')"]) End
                             </button>
                             @elseif($statusKey === 'paused')
                             <button type="button" class="btn btn-light-success btn-sm"
                                 wire:click.stop="updateEventStatus({{ $event->id }}, 'resume')"
                                 wire:loading.attr="disabled" wire:target="updateEventStatus">
-                                <i class="bi bi-play-fill"></i> Resume
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'play-fill', 'call' => "updateEventStatus({$event->id}, 'resume')"]) Resume
                             </button>
                             <button type="button" class="btn btn-light-danger btn-sm"
                                 wire:click.stop="updateEventStatus({{ $event->id }}, 'terminate')"
                                 wire:loading.attr="disabled" wire:target="updateEventStatus">
-                                <i class="bi bi-stop-fill"></i> End
+                                @include('livewire.plans.partials._busy-icon', ['icon' => 'stop-fill', 'call' => "updateEventStatus({$event->id}, 'terminate')"]) End
                             </button>
                             @else
                             <span class="text-muted" style="font-size: 11px;">—</span>

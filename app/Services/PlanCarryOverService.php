@@ -47,6 +47,30 @@ class PlanCarryOverService
     }
 
     /**
+     * Which plans an event at these times belongs to, when they may fall on
+     * another day than $source's: the plan of the day it starts on, and
+     * to_plan_id for the day it ends on. Missing plans are created. Used for
+     * a run's mixes, which can start the day before the run.
+     *
+     * @return array{plan_id: int, to_plan_id: ?int, created: Collection}
+     */
+    public function placement(Plan $source, string $fromTime, ?string $toTime): array
+    {
+        $day  = Carbon::parse($fromTime)->startOfDay();
+        $plan = $source->factory_id && !$day->isSameDay(Carbon::parse($source->date))
+            ? $this->ensurePlanFor($source, $day)
+            : $source;
+
+        ['to_plan_id' => $toPlanId, 'created' => $created] = $this->carryOverLink($plan, $fromTime, $toTime);
+
+        return [
+            'plan_id'    => $plan->id,
+            'to_plan_id' => $toPlanId,
+            'created'    => ($plan->wasRecentlyCreated && !$plan->is($source) ? collect([$plan]) : collect())->concat($created),
+        ];
+    }
+
+    /**
      * Ensure a plan exists (same factory) for every calendar day after the
      * event's own plan day, up to and including the day the event ends on.
      * Usually that's just the next day; an event longer than 24h yields one

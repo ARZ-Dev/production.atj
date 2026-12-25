@@ -57,7 +57,7 @@
 
     @if($run['inputs'])
     <table class="table table-sm mb-3" style="font-size: 12px;">
-        <thead><tr><th>Material</th><th class="text-end">Recipe figure</th><th class="text-end">Used</th><th class="text-end">Variance</th><th class="text-end">Left on line</th></tr></thead>
+        <thead><tr><th>Material</th><th class="text-end">Recipe needs</th><th class="text-end">Used</th><th class="text-end">Difference</th><th class="text-end">Left over</th></tr></thead>
         <tbody>
             @foreach($run['inputs'] as $input)
             <tr>

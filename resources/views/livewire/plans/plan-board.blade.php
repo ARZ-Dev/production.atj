@@ -6,6 +6,16 @@
     </div>
     @endif
 
+    {{-- Opening an event's popup reads names and stock from the auth service
+         first. The short delay keeps quick ones from flickering. --}}
+    <div class="pb-opening" wire:loading.flex.delay role="status" aria-live="polite"
+        wire:target="updateEventStatus, showEventDetails, showEventHistory, openHourlyCount, openPauseActivities">
+        <div class="ec-busy-pill">
+            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+            <span>Opening…</span>
+        </div>
+    </div>
+
     <div class="pv-header">
         <div>
             <div class="pv-title">Plan #{{ $plan->id }}</div>
@@ -91,11 +101,13 @@
         <div class="pbc-legend">
             <span class="pbc-legend-item"><span class="pbc-legend-swatch" style="background:#818cf8;"></span> Actual run time</span>
             <span class="pbc-legend-item"><span class="pbc-legend-swatch pbc-legend-swatch--emergency"></span> Emergency event</span>
+            <span class="pbc-legend-item"><span class="pbc-legend-swatch pbc-legend-swatch--other-day"></span> Ran on another day (date on the card)</span>
             <span class="text-muted" style="font-size: 11px;">Only events that have been started appear here.</span>
         </div>
         @elseif($boardMode === 'downtime')
         <div class="pbc-legend">
             <span class="pbc-legend-item"><span class="pbc-legend-swatch pbc-legend-swatch--emergency"></span> Emergency event (cleaning, maintenance, …)</span>
+            <span class="pbc-legend-item"><span class="pbc-legend-swatch pbc-legend-swatch--other-day"></span> Happened on another day (date on the card)</span>
         </div>
         @endif
     </div>
@@ -178,7 +190,11 @@
                     @if($selectedEvent['is_carry_over'])
                     <div class="alert alert-info py-2 px-3 mb-3" style="font-size:12px;">
                         <i class="bi bi-arrow-return-right me-1"></i>
+                        @if($selectedEvent['runs_into_day'])
                         Started on {{ $selectedEvent['plan_date'] }} and runs past midnight into this day.
+                        @else
+                        Planned for {{ $selectedEvent['plan_date'] }}, but it ran on this day.
+                        @endif
                         Open that day's plan to edit it.
                     </div>
                     @endif
@@ -360,9 +376,18 @@
                     @php $sectionRows = collect($actionInputs)->filter(fn($row) => ($row['role'] ?? 'lead') === $section['role'])->all(); @endphp
 
                     @if(count($sectionRows))
+                    @if($section['has_recipe'])
+                    @php $startBatchCount = ($eventAction['batch_count'] ?? 1) + 0; @endphp
+                    <div class="alert alert-info py-2 px-3 mb-2" style="font-size: 12px;">
+                        <i class="bi bi-stack me-1"></i>
+                        This event runs <strong>{{ $startBatchCount }}</strong>
+                        {{ $startBatchCount == 1 ? 'batch' : 'batches' }}. The recipe states its quantities
+                        for 1 batch ("Per Batch"), so each original quantity below is that amount × {{ $startBatchCount }}.
+                    </div>
+                    @endif
                     <p class="text-muted mb-2" style="font-size: 12px;">
                         @if($section['has_recipe'])
-                        Used quantities are pre-filled from the recipe — adjust any that differed, then start the event.
+                        Used quantities are pre-filled for all the batches — adjust any that differed, then start the event.
                         @else
                         Used quantities are pre-filled from this event type's planned amounts — adjust any that
                         differed, clear the items you didn't use, then start the event.
@@ -376,6 +401,8 @@
                         'percentLabel'  => '% Difference',
                         'showOriginal'  => true,
                         'showAvailable' => true,
+                        'showPerBatch'  => $section['has_recipe'],
+                        'totalLabel'    => 'Original Qty',
                     ])
                     @else
                     <div class="alert alert-warning py-2 px-3" style="font-size: 12px;">
@@ -394,7 +421,8 @@
                     <div class="text-muted mb-2" style="font-size: 11px;">
                         <i class="bi bi-info-circle me-1"></i>
                         "In Stock" is what the source warehouse had when this window opened
-                        (on hand minus reserved and in process). Availability is checked again
+                        (on hand minus reserved and in process). A row in red uses more than that,
+                        and the event can't start with it. Availability is checked again
                         against live stock when you start the event.
                     </div>
                     @endif
@@ -1137,6 +1165,89 @@
 
     @script
     <script>
+    // End of a line run (_run-end.blade.php): the figures, live from what is
+    // typed. The same sums as LineRunService::settle(), which decides on End.
+    Alpine.data('runEndForm', (slack, tolerance) => ({
+        num(value) {
+            const text = String(value ?? '').replace(/,/g, '').trim();
+            return text === '' || !Number.isFinite(Number(text)) ? null : Number(text);
+        },
+        fmt(value, decimals = 4) {
+            return Number(value ?? 0).toLocaleString('en-US', { maximumFractionDigits: decimals });
+        },
+        get figures() {
+            const form = this.$wire.runEnd ?? {};
+            const keys = Object.keys(form.stages ?? {});
+            const out  = { made: null, good: 0, flagged: false, blocked: false, stages: {}, inputs: {} };
+            // PHP's round(…, 4): on the digits, not on the float they landed on.
+            const round4 = value => Math.round(Number((value * 1e4).toPrecision(14))) / 1e4;
+
+            // Each station made what the next one took, from the last back.
+            let took = 0;
+            [...keys].reverse().forEach((key, i) => {
+                const stage   = form.stages[key];
+                const counted = this.num(stage.made);
+                const rejects = this.num(stage.rejects) ?? 0;
+
+                if (i === 0) {
+                    out.made = counted;
+                    out.good = Math.max(0, (counted ?? 0) - rejects);
+                    took     = (counted ?? 0) / stage.count_per_batch;
+                    out.stages[key] = { batches: took, needs: counted, off: false };
+                    return;
+                }
+
+                const left  = stage.has_leftover ? this.num(stage.leftover) ?? 0 : 0;
+                const needs = took * stage.count_per_batch + left + rejects;
+
+                took = (counted ?? needs) / stage.count_per_batch;
+                out.stages[key] = {
+                    batches: took,
+                    needs,
+                    off: out.made !== null && counted !== null && Math.abs(counted - needs) > slack,
+                };
+            });
+
+            // Put in − left over = used. Not measured: what the recipe needs is
+            // what was used, so that plus what is left was put in.
+            Object.entries(form.inputs ?? {}).forEach(([key, input]) => {
+                const needs = out.made === null ? null
+                    : round4((out.stages[input.stage_key]?.batches ?? 0) * input.per_batch);
+                const putIn = this.num(input.fed);
+                const left  = this.num(input.left) ?? 0;
+                const used  = putIn !== null ? putIn - left : needs;
+                const off   = needs > 0 && used !== null ? (used - needs) / needs * 100 : null;
+                const over  = tolerance !== null && off !== null && Math.abs(off) > tolerance;
+
+                out.flagged = out.flagged || over;
+                out.inputs[key] = {
+                    needs, left, used, off, over,
+                    measured: putIn !== null,
+                    putIn: putIn ?? (needs ?? 0) + left,
+                    waste: input.left_action === 'waste',
+                };
+            });
+
+            // End would refuse these.
+            out.blocked = Object.values(out.stages).some(stage => stage.off)
+                || Object.values(out.inputs).some(input => input.used < 0);
+
+            return out;
+        },
+        // Safe to ask for while the window closes and its form is emptied.
+        stage(key) { return this.figures.stages[key] ?? {}; },
+        input(key) { return this.figures.inputs[key] ?? { used: null }; },
+        compared(key) {
+            const { needs, used, off } = this.input(key);
+            if (needs === null || needs === undefined) return '';
+            if (used < 0) return 'more left over than was put in';
+            const recipe = 'recipe needs ' + this.fmt(needs);
+            if (off === null) return recipe;
+            const percent = this.fmt(Math.abs(off), 1);
+            return percent === '0' ? 'as the recipe says' : `${recipe} · ${percent} % ${off > 0 ? 'more' : 'less'}`;
+        },
+    }));
+
     (() => {
         const eventDetailsModal = new bootstrap.Modal(document.getElementById('eventDetailsModal'));
         $wire.on('openEventModal', () => eventDetailsModal.show());
@@ -1191,16 +1302,18 @@
             toastEl.setAttribute('role', 'alert');
             toastEl.innerHTML = `
                 <div class="d-flex">
-                    <div class="toast-body">${message}</div>
+                    <div class="toast-body"></div>
                     <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
                 </div>`;
+            // As text: messages carry names people typed (recipes, lanes).
+            toastEl.querySelector('.toast-body').textContent = message;
             host.appendChild(toastEl);
             const toast = new bootstrap.Toast(toastEl, { delay });
             toast.show();
             toastEl.addEventListener('hidden.bs.toast', () => toastEl.remove());
         };
 
-        $wire.on('dropRejected', ({ message }) => showToast(message));
+        $wire.on('dropRejected', ({ message }) => showToast(message, 'danger', 7000));
         $wire.on('carryOverPlanCreated', ({ message }) => showToast(message, 'success', 6000));
         $wire.on('runNotice', ({ message }) => showToast(message, 'success', 9000));
 
@@ -1290,6 +1403,26 @@
             output.value = (input.value === '' || isNaN(actual) || !(planned > 0))
                 ? ''
                 : String(roundTo((actual - planned) / planned * 100, 2));
+        });
+
+        // Start modal: rows using more than their warehouse holds turn red.
+        // Rows of the same warehouse, item and unit count together — the sum
+        // is what the start is checked on.
+        document.addEventListener('input', (e) => {
+            const row = e.target.closest('[data-qty-input]')?.closest('tr[data-stock-key]');
+            if (!row) return;
+
+            const rows = [...row.closest('table').querySelectorAll('tr[data-stock-key]')]
+                .filter((r) => r.dataset.stockKey === row.dataset.stockKey);
+            const used = rows.reduce((sum, r) => sum + (parseFloat(r.querySelector('[data-qty-input]')?.value) || 0), 0);
+            const short = Math.max(0, roundTo(used - (parseFloat(row.dataset.stockAvailable) || 0), 4));
+
+            rows.forEach((r) => {
+                r.classList.toggle('aqt-row--short', short > 0);
+
+                const label = r.querySelector('[data-stock-short]');
+                if (label) label.textContent = short > 0 ? short.toLocaleString('en-US', { maximumFractionDigits: 4 }) : '';
+            });
         });
 
         document.addEventListener('input', (e) => {

@@ -71,10 +71,13 @@ class Event extends Model
         return $this->belongsTo(Event::class, 'feeds_event_id');
     }
 
-    /** On a line run: the mixes planned to feed it. */
+    /**
+     * On a line run: the mixes planned to feed it. One made the day before is
+     * on that day's plan; if that plan is deleted the mix is gone with it.
+     */
     public function feedingEvents()
     {
-        return $this->hasMany(Event::class, 'feeds_event_id')->orderBy('from_time');
+        return $this->hasMany(Event::class, 'feeds_event_id')->whereHas('plan')->orderBy('from_time');
     }
 
     /** On a line run: its hourly counts, oldest first. */

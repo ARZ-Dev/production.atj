@@ -378,6 +378,16 @@
 .ec-busy-pill .spinner-border { width: 1rem; height: 1rem; border-width: .15em; }
 @keyframes ec-busy-in { from { opacity: 0; } to { opacity: 1; } }
 
+/* Plan board: an event's popup is on its way (the page stays usable) */
+.pb-opening {
+    display: none;
+    position: fixed; top: 84px; left: 0; right: 0; z-index: 1070;
+    justify-content: center; pointer-events: none;
+    animation: ec-busy-in .15s ease-out;
+}
+.pb-opening .ec-busy-pill { position: static; margin-top: 0; }
+.pbl-busy { width: .85rem; height: .85rem; border-width: .15em; vertical-align: -.1em; }
+
 
 
 
@@ -520,6 +530,14 @@
     border-right: 3px dotted rgba(255,255,255,.9);
     border-top-right-radius: 0; border-bottom-right-radius: 0;
 }
+/* This plan's event, but it ran on another day than the board's */
+.pbc-card--other-day {
+    outline: 2px dashed rgba(255,255,255,.85); outline-offset: -4px;
+}
+.pbc-legend-swatch--other-day {
+    background: #818cf8;
+    outline: 1px dashed #fff; outline-offset: -3px;
+}
 /* Emergency overlay segments inside an actual-time card */
 .pbc-card-seg {
     position: absolute; top: 0; bottom: 0;
@@ -563,6 +581,14 @@
     margin-top: 2px; font-size: 10px; color: #8a91a0;
     max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* Start modal: a row using more than its warehouse has */
+.aqt-table tr.aqt-row--short > td { background-color: rgba(220,53,69,.13); }
+.aqt-table tr.aqt-row--short > td:first-child { box-shadow: inset 3px 0 0 #dc3545; font-weight: 600; }
+.aqt-row--short .aqt-stock { background: #dc3545; color: #fff; }
+.aqt-row--short [data-qty-input] { border-color: #dc3545; }
+.aqt-stock-short { display: none; margin-top: 2px; font-size: 11px; font-weight: 700; color: #dc3545; white-space: nowrap; }
+.aqt-row--short .aqt-stock-short { display: block; }
 
 /* End modal: a leftover still waiting to be routed to stock or waste */
 .aqt-table td .form-control.aqt-remaining:disabled {
@@ -1146,3 +1172,47 @@
 .ec-run-materials td { border-bottom: 1px dashed rgba(0,0,0,.06); padding: 3px 4px; vertical-align: top; }
 .ec-run-where { font-size: 10px; color: var(--bs-secondary-color, #6c757d); }
 .ec-run-note { margin-top: 6px; font-size: 11px; color: var(--bs-secondary-color, #6c757d); }
+
+/* End of a line run: made, used, when, and what it does to the stock */
+.re-step { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid rgba(130,130,180,.22); }
+.re-step-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; margin-bottom: 10px; }
+.re-step-no {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 22px; height: 22px; border-radius: 50%; font-size: 12px;
+    background: rgba(99,102,241,.14); color: #6366f1;
+}
+.re-hint { font-size: 12px; opacity: .7; margin-bottom: 0; }
+.re-hint.text-danger, .re-hint.text-warning { opacity: 1; }
+.re-made { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 6px; }
+.re-made .input-group { width: 260px; max-width: 100%; }
+.re-made .form-control { font-size: 18px; font-weight: 700; }
+.re-made .form-control::placeholder { font-size: 14px; font-weight: 400; }
+.re-more { margin-top: 10px; font-size: 13px; }
+.re-more > summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.re-more[open] > summary { margin-bottom: 6px; }
+.re-counter { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 5px 0; }
+.re-counter-name { width: 130px; margin: 0; }
+.re-counter-input { width: 190px; }
+.re-table { font-size: 13px; }
+.re-table th { white-space: nowrap; }
+.re-table .re-op { width: 24px; text-align: center; opacity: .6; font-size: 15px; }
+.re-table tbody td { padding-top: 10px; padding-bottom: 10px; vertical-align: top; }
+.re-table tbody td.re-op { padding-top: 13px; }
+.re-table tbody tr:last-child td { border-bottom: 0; }
+.re-table .re-col-in { width: 150px; }
+.re-table .re-col-left { width: 210px; }
+.re-table .re-col-used { width: 190px; }
+/* Filled in for them: reads as a figure, not as an empty box */
+.re-auto::placeholder, .re-counter .form-control::placeholder { color: inherit; opacity: .7; }
+.re-used { font-size: 15px; font-weight: 700; padding-top: 5px; }
+.re-result { border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.8; background: rgba(99,102,241,.05); border: 1px solid rgba(99,102,241,.25); }
+/* On a phone: the material on its own line, its sum under it */
+@media (max-width: 767.98px) {
+    .re-table tr { display: grid; grid-template-columns: 1fr 18px 1.4fr 18px 1.1fr; }
+    .re-table tbody tr { border-bottom: 1px solid rgba(130,130,180,.22); }
+    .re-table tbody tr:last-child { border-bottom: 0; }
+    .re-table tr > * { width: auto !important; min-width: 0; padding-left: 0; padding-right: 0; border-bottom: 0; }
+    .re-table tr > :first-child { grid-column: 1 / -1; }
+    .re-table thead tr > :first-child { display: none; }
+    .re-table tbody tr > :first-child { padding-bottom: 0; }
+}
