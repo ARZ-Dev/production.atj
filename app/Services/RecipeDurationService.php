@@ -89,8 +89,7 @@ class RecipeDurationService
             return null;
         }
 
-        $batchCount  = (float) ($event->batch_count ?: 1);
-        $requiredQty = (float) $recipe->quantity_per_batch * $batchCount;
+        $requiredQty = (float) $recipe->quantity_per_batch * $this->batches($event);
 
         $units      = $this->api->get("/v1/items/{$event->item_id}")['data']['units'] ?? [];
         $recipeUnit = collect($units)->firstWhere('id', $recipe->item_unit_id);

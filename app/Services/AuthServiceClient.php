@@ -63,8 +63,19 @@ class AuthServiceClient
                     ->withToken($accessToken)
                     ->get("{$this->apiUrl}/user/me");
 
+                $data = $response->json();
+
+                // A 200 without a user in it (empty or non-JSON body) is no
+                // sign-in either: null sends the caller to the login page.
+                if ($response->successful() && is_array($data) && isset($data['id'], $data['name'], $data['email'])) {
+                    return new AuthUser($data, $accessToken);
+                }
+
                 if ($response->successful()) {
-                    return new AuthUser($response->json(), $accessToken);
+                    Log::warning('Auth Service: /user/me answered without a user', [
+                        'status' => $response->status(),
+                        'body'   => mb_substr($response->body(), 0, 500),
+                    ]);
                 }
 
                 return null;

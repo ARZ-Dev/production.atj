@@ -58,7 +58,7 @@ class LineRunService
     public const MIX_DEFAULT_MINUTES = 20;
 
     /** A counter may disagree with what went on by less than this many units. */
-    protected const COUNT_SLACK = 0.5;
+    public const COUNT_SLACK = 0.5;
 
     protected array $itemCache = [];
     protected array $warehouseTypesCache = [];
@@ -345,15 +345,16 @@ class LineRunService
      *
      * $stages, in line order: ['key', 'name', 'count_per_batch', 'count_unit',
      * 'made', 'rejects', 'leftover', 'is_last']; $inputs: ['key', 'stage_key',
-     * 'per_batch', 'fed', 'left', 'used', 'item_name', 'unit_name']. Figures
+     * 'per_batch', 'fed', 'left', 'item_name', 'unit_name']. Figures
      * may be blank strings.
      *
      * Batches are traced back from the last station's count: each stage
      * processed what the next one took, plus what it left over, plus what it
      * rejected — or, where a counter was entered, what that counter says, as
      * long as it agrees. Each input's expected use is then its stage's batches
-     * × the recipe figure; what was used is the figure entered, else fed −
-     * left, else the expected figure itself.
+     * × the recipe figure; what was used is what was put in ('fed') − left
+     * over, or, with nothing entered as put in, the expected figure itself —
+     * what is left over then came on top of it.
      *
      * While LOSS_FIELDS is off, rejects and leftovers count as none whatever
      * the form sends, and nothing is flagged for review.
@@ -420,7 +421,14 @@ class LineRunService
 
                 if (abs($good - $passedOn) > self::COUNT_SLACK) {
                     $next     = $stages[$i + 1];
-                    $errors[] = sprintf(
+                    $errors[] = !self::LOSS_FIELDS ? sprintf(
+                        '%s: %s %s counted, but it should be %s for what %s made. Correct it, or leave it blank.',
+                        $stage['name'],
+                        $this->formatNumber($counted),
+                        $stage['count_unit'],
+                        $this->formatNumber($passedOn),
+                        $next['name']
+                    ) : sprintf(
                         '%s: %s made − %s rejected = %s %s, but %s took %s%s.',
                         $stage['name'],
                         $this->formatNumber($counted),
@@ -461,12 +469,11 @@ class LineRunService
             $expected = round(($batches[$index] ?? 0) * (float) $input['per_batch'], 4);
             $fed      = $this->number($input['fed'] ?? null);
             $left     = $this->number($input['left'] ?? null) ?? 0.0;
-            $typed    = $this->number($input['used'] ?? null);
 
-            $used = $typed ?? ($fed !== null ? $fed - $left : $expected);
+            $used = $fed !== null ? $fed - $left : $expected;
 
             if ($used < -1e-9) {
-                $errors[] = "{$input['item_name']}: more is left on the line than was fed.";
+                $errors[] = "{$input['item_name']}: more is left over than was put in.";
                 $used = 0.0;
             }
 
@@ -477,8 +484,7 @@ class LineRunService
             $inputsOut[$input['key']] = [
                 'expected'       => $expected,
                 'used'           => round($used, 4),
-                'left'           => $fed !== null ? $left : 0.0,
-                'source'         => $typed !== null ? 'entered' : ($fed !== null ? 'fed' : 'recipe'),
+                'left'           => $left,
                 'variance'       => $variance,
                 'over_tolerance' => $over,
             ];
@@ -694,12 +700,14 @@ class LineRunService
      * Schedule the preparation events that make a placed run's dough: for each
      * input another recipe makes, enough mixes (one batch of that recipe each,
      * the last one part of a batch) on the preparations of the run's production
-     * line, each ready shortly before the line needs it at its rate. Earlier
-     * planned mixes for the run are replaced; started ones stop it.
+     * line, each ready shortly before the line needs it at its rate. A mixer
+     * makes one mix at a time: where it's taken then, another of the material's
+     * mixers does it, or it's made earlier. Earlier planned mixes for the run
+     * are replaced; started ones stop it.
      *
      * @return array{created: Collection, notes: array}
      */
-    public function planMixes(Event $run, RecipeDurationService $durations, PlanCarryOverService $carryOver): array
+    public function planMixes(Event $run, RecipeDurationService $durations, PlanCarryOverService $carryOver, LaneScheduleService $lanes): array
     {
         $run->loadMissing('recipe.stages', 'recipe.inputs', 'plan', 'eventType');
 
@@ -802,30 +810,84 @@ class LineRunService
         // Re-planning replaces what was planned before.
         $run->feedingEvents()->whereNull('status')->delete();
 
-        foreach ($plans as $plan) {
+        // Every mix with the time it has to be ready by.
+        $jobs = [];
+        foreach ($plans as $p => $plan) {
+            for ($k = 0; $k < $plan['mixes']; $k++) {
+                $share  = min(1.0, $plan['needed'] / $plan['perMix'] - $k);
+                $jobs[] = [
+                    'plan'  => $p,
+                    'k'     => $k,
+                    'count' => $k === $plan['mixes'] - 1 ? round($share, 4) : 1.0,
+                    'ready' => $runStart->copy()
+                        ->addSeconds((int) round($k * $plan['interval'] * 60))
+                        ->subMinutes(self::MIX_READY_BEFORE)
+                        ->getTimestamp(),
+                ];
+            }
+        }
+
+        // Give out the mixers' time from the last mix back, so whatever has to
+        // give way is made earlier — never late for the line.
+        $readies = array_column($jobs, 'ready');
+        $busy    = $lanes->busy(
+            Preparation::class,
+            collect($plans)->flatMap(fn($plan) => collect($plan['mixers'])->map(fn($mixer) => $mixer[0]->id))->unique()->values()->all(),
+            $runStart->copy()->setTimestamp(min($readies)),
+            $runStart->copy()->setTimestamp(max($readies))
+        );
+        $minutes = [];
+        $slots   = [];
+
+        $createdPlans = collect();
+
+        usort($jobs, fn($a, $b) => $b['ready'] <=> $a['ready']);
+
+        foreach ($jobs as $job) {
+            $plan   = $plans[$job['plan']];
+            $mixers = $plan['mixers'];
+            $best   = null;
+
+            // Its turn's mixer first: the mixes alternate while there's room.
+            for ($i = 0; $i < count($mixers); $i++) {
+                [$preparation, $eventType] = $mixer = $mixers[($job['k'] + $i) % count($mixers)];
+
+                $length = $minutes["{$job['plan']}:{$preparation->id}:{$job['count']}"] ??= (int) ($durations->compute(Event::make([
+                    'event_type_id' => $eventType->id,
+                    'item_id'       => $plan['mixRecipe']->item_id,
+                    'recipe_id'     => $plan['mixRecipe']->id,
+                    'batch_count'   => $this->formatNumber($job['count']),
+                ]), Preparation::class, $preparation->id) ?: self::MIX_DEFAULT_MINUTES);
+
+                $end = $lanes->latestEnd($busy[$preparation->id], $job['ready'], $length * 60);
+
+                if (!$best || $end > $best['end']) {
+                    $best = ['mixer' => $mixer, 'minutes' => $length, 'end' => $end, 'count' => $job['count']];
+                }
+            }
+
+            $busy[$best['mixer'][0]->id][]  = [$best['end'] - $best['minutes'] * 60, $best['end']];
+            $slots[$job['plan']][$job['k']] = $best;
+        }
+
+        foreach ($plans as $p => $plan) {
             ['mixRecipe' => $mixRecipe, 'mixers' => $mixers] = $plan;
 
             for ($k = 0; $k < $plan['mixes']; $k++) {
-                [$preparation, $eventType] = $mixers[$k % count($mixers)];
-                $share = min(1.0, $plan['needed'] / $plan['perMix'] - $k);
-                $count = $k === $plan['mixes'] - 1 ? round($share, 4) : 1.0;
+                ['mixer' => [$preparation, $eventType], 'minutes' => $length, 'end' => $end, 'count' => $count] = $slots[$p][$k];
 
-                $mix = Event::make([
-                    'event_type_id' => $eventType->id,
-                    'item_id'       => $mixRecipe->item_id,
-                    'recipe_id'     => $mixRecipe->id,
-                    'batch_count'   => $this->formatNumber($count),
-                ]);
+                $to   = $runStart->copy()->setTimestamp($end);
+                $from = $to->copy()->subMinutes($length);
 
-                $minutes = (int) ($durations->compute($mix, Preparation::class, $preparation->id) ?: self::MIX_DEFAULT_MINUTES);
-                $neededAt = $runStart->copy()->addSeconds((int) round($k * $plan['interval'] * 60));
-                $to       = $neededAt->copy()->subMinutes(self::MIX_READY_BEFORE);
-                $from     = $to->copy()->subMinutes($minutes);
+                // A mix made the day before belongs on that day's plan — that's
+                // the board it's seen and started on.
+                ['plan_id' => $planId, 'to_plan_id' => $toPlanId, 'created' => $newPlans] =
+                    $carryOver->placement($run->plan, $from->format('Y-m-d H:i:s'), $to->format('Y-m-d H:i:s'));
 
-                ['to_plan_id' => $toPlanId] = $carryOver->carryOverLink($run->plan, $from->format('Y-m-d H:i:s'), $to->format('Y-m-d H:i:s'));
+                $createdPlans = $createdPlans->concat($newPlans);
 
                 $created->push(Event::create([
-                    'plan_id'             => $run->plan_id,
+                    'plan_id'             => $planId,
                     'event_type_id'       => $eventType->id,
                     'name'                => $eventType->name,
                     'description'         => sprintf('Mix %d of %d for %s run #%d', $k + 1, $plan['mixes'], $recipe->name, $run->id),
@@ -834,7 +896,7 @@ class LineRunService
                     'recipe_type_id'      => $mixRecipe->recipe_type_id,
                     'recipe_id'           => $mixRecipe->id,
                     'batch_count'         => $this->formatNumber($count),
-                    'calculated_duration' => $minutes,
+                    'calculated_duration' => $length,
                     'production_line_id'  => $run->production_line_id,
                     'placeable_type'      => Preparation::class,
                     'placeable_id'        => $preparation->id,
@@ -856,6 +918,16 @@ class LineRunService
                 collect($mixers)->take($plan['mixes'])->map(fn($mixer) => $mixer[0]->name)->join(', ', ' and '),
                 (int) round($plan['interval'])
             );
+        }
+
+        $first = $created->min('from_time');
+
+        if ($first && Carbon::parse($first)->lt($runStart->copy()->startOfDay())) {
+            $notes[] = 'The first one starts before the run\'s day, ' . Carbon::parse($first)->format('d M H:i') . ' — it is on that day\'s plan.';
+        }
+
+        if ($message = $carryOver->describeCreatedPlans($createdPlans)) {
+            $notes[] = ucfirst($message);
         }
 
         return ['created' => $created, 'notes' => $notes];

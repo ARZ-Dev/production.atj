@@ -6,6 +6,7 @@ use App\Models\Event;
 use App\Models\EventCount;
 use App\Models\EventQuantity;
 use App\Models\Line;
+use App\Models\Preparation;
 use App\Models\Recipe;
 use App\Models\RecipeStage;
 use App\Models\ReportItem;
@@ -31,7 +32,7 @@ use Illuminate\Support\Facades\DB;
  *    leftovers and the tolerance are off while LineRunService::LOSS_FIELDS is.
  *
  * Expects the host component's $lineRuns, $inventory, $durationService,
- * $carryOverService, $plan, $eventAction, $actionTime, $actionNotes and its
+ * $carryOverService, $laneSchedule, $plan, $eventAction, $actionTime, $actionNotes and its
  * helpers (applyStatusChange, parsedActionTime, closeActionModal …).
  */
 trait RunsLineRuns
@@ -44,7 +45,7 @@ trait RunsLineRuns
      */
     public array $runEnd = [];
 
-    /** The last check of the End figures (LineRunService::settle() + labels). */
+    /** What End last worked out (settleRunEnd()) — its errors are shown when it refuses. */
     public ?array $runEndCheck = null;
 
     /** The hourly count form: ['counter', 'reason'] and its preview. */
@@ -427,8 +428,8 @@ trait RunsLineRuns
     /**
      * The End form: per station what it made (counted or worked back from the
      * next), its rejects and where they go, its leftovers; per material what
-     * was used — fed − left for dough brought by the run's mixes, else as
-     * entered, else the recipe figure.
+     * was used: put in − left over. What was put in is filled in from the
+     * run's mixes; left blank, the recipe figure is what was used.
      */
     protected function prepareRunEndModal(Event $event): bool
     {
@@ -493,7 +494,6 @@ trait RunsLineRuns
                 'fed'            => $fedQty !== null ? $this->plainNumber($fedQty) : '',
                 'left'           => '',
                 'left_action'    => 'keep',
-                'used'           => '',
                 'warehouse_id'   => $warehouseId,
                 'warehouse_name' => $warehouseId ? $this->warehouseName($warehouseId) : null,
             ];
@@ -503,6 +503,8 @@ trait RunsLineRuns
             'run'        => true,
             'has_recipe' => true,
             'line_name'  => $line->name,
+            // Where what was made goes.
+            'fg_name'    => $line->destinationWarehouseId() ? $this->warehouseName($line->destinationWarehouseId()) : null,
             'unit'       => $unit,
             'planned'    => $this->lineRuns->batchCount($event) * (float) $recipe->quantity_per_batch,
             'tolerance'  => (float) ($recipe->balance_tolerance ?? \App\Services\LineRunService::DEFAULT_TOLERANCE),
@@ -511,16 +513,6 @@ trait RunsLineRuns
         ]);
 
         return true;
-    }
-
-    /** "Check figures": work the End out without saving anything. */
-    public function checkRunEnd(): void
-    {
-        if (($this->eventAction['action'] ?? null) !== 'terminate' || empty($this->eventAction['run'])) {
-            return;
-        }
-
-        $this->runEndCheck = $this->settleRunEnd();
     }
 
     /** LineRunService::settle() on the form's figures, plus what the modal labels need. */
@@ -550,7 +542,6 @@ trait RunsLineRuns
                 'per_batch' => (float) $input['per_batch'],
                 'fed'       => $input['fed'],
                 'left'      => $input['left'],
-                'used'      => $input['used'],
                 'item_name' => $input['item_name'],
                 'unit_name' => $input['unit_name'],
             ];
@@ -584,7 +575,6 @@ trait RunsLineRuns
             $rules["runEnd.inputs.{$key}.fed"]         = 'nullable|numeric|min:0';
             $rules["runEnd.inputs.{$key}.left"]        = 'nullable|numeric|min:0';
             $rules["runEnd.inputs.{$key}.left_action"] = 'required|in:keep,waste';
-            $rules["runEnd.inputs.{$key}.used"]        = 'nullable|numeric|min:0';
         }
 
         return $rules;
@@ -600,7 +590,7 @@ trait RunsLineRuns
         }
 
         foreach ($this->runEnd['inputs'] ?? [] as $key => $input) {
-            foreach (['fed', 'left', 'used'] as $field) {
+            foreach (['fed', 'left'] as $field) {
                 $this->runEnd['inputs'][$key][$field] = str_replace(',', '', (string) ($input[$field] ?? ''));
             }
         }
@@ -613,12 +603,11 @@ trait RunsLineRuns
         $this->sanitizeRunEnd();
 
         $this->validate($this->runEndRules(), [
-            'runEnd.stages.*.made.required' => 'Enter what the last station made.',
+            'runEnd.stages.*.made.required' => 'Enter how many were made.',
             'runEnd.stages.*.made.numeric'  => 'Must be a number.',
             'runEnd.stages.*.rejects.numeric' => 'Must be a number.',
             'runEnd.inputs.*.fed.numeric'   => 'Must be a number.',
             'runEnd.inputs.*.left.numeric'  => 'Must be a number.',
-            'runEnd.inputs.*.used.numeric'  => 'Must be a number.',
         ]);
 
         $line = $this->lineRuns->lineOf($event);
@@ -639,7 +628,7 @@ trait RunsLineRuns
         $result = $this->runEndCheck = $this->settleRunEnd();
 
         if ($result['errors']) {
-            $this->addError('runEnd', 'The figures don\'t add up — see the checks below.');
+            $this->addError('runEnd', 'The figures don\'t add up.');
 
             return;
         }
@@ -678,7 +667,9 @@ trait RunsLineRuns
                     'unit_name'        => $input['unit_name'],
                     'planned_quantity' => $figures['expected'],
                     'actual_quantity'  => $figures['used'],
-                    'percentage'       => $figures['variance'],
+                    // Within the column's range: a tiny recipe figure against a
+                    // whole roll put in is a very large percentage.
+                    'percentage'       => $figures['variance'] === null ? null : min($figures['variance'], 999999.99),
                     'warehouse_id'     => $warehouseId,
                     'confirmed_at'     => $endedAt,
                 ]);
@@ -887,7 +878,7 @@ trait RunsLineRuns
             ->findOrFail($eventId);
 
         try {
-            $result = DB::transaction(fn() => $this->lineRuns->planMixes($event, $this->durationService, $this->carryOverService));
+            $result = DB::transaction(fn() => $this->lineRuns->planMixes($event, $this->durationService, $this->carryOverService, $this->laneSchedule));
         } catch (\Throwable $e) {
             $this->dispatch('swal:error', ['title' => 'Cannot plan the mixes', 'text' => $e->getMessage()]);
 
@@ -900,27 +891,79 @@ trait RunsLineRuns
         $this->showEventDetails($event->id);
     }
 
-    /** A run's planned mixes follow it when it's moved on the board. */
-    protected function shiftPlannedMixes(Event $run, $oldFrom): void
+    /**
+     * A run's planned mixes follow it when it's moved on the board — each to
+     * the same time before the run or, where its mixer is already taken then,
+     * to the latest free time before that. One that lands on another day moves
+     * to that day's plan.
+     *
+     * @return \Illuminate\Support\Collection the plans created for it
+     */
+    protected function shiftPlannedMixes(Event $run, $oldFrom)
     {
+        $createdPlans = collect();
+
         if (!$run->from_time || (string) $oldFrom === (string) $run->from_time) {
-            return;
+            return $createdPlans;
         }
 
         $delta = Carbon::parse($run->from_time)->getTimestamp() - Carbon::parse($oldFrom)->getTimestamp();
 
-        foreach ($run->feedingEvents()->whereNull('status')->whereNotNull('from_time')->get() as $mix) {
+        $mixes = $run->feedingEvents()->whereNull('status')->whereNotNull('from_time')->get();
+
+        if ($mixes->isEmpty()) {
+            return $createdPlans;
+        }
+
+        $busy = $this->laneSchedule->busy(
+            Preparation::class,
+            $mixes->pluck('placeable_id')->filter()->unique()->values()->all(),
+            Carbon::parse($mixes->min('from_time'))->addSeconds($delta),
+            Carbon::parse($mixes->max('to_time') ?? $mixes->max('from_time'))->addSeconds($delta),
+            $mixes->pluck('id')->all()
+        );
+
+        // Last first, so a mix that has to give way moves earlier into free
+        // time instead of onto the one before it.
+        foreach ($mixes->sortByDesc('from_time') as $mix) {
             $from = Carbon::parse($mix->from_time)->addSeconds($delta);
             $to   = $mix->to_time ? Carbon::parse($mix->to_time)->addSeconds($delta) : null;
 
-            ['to_plan_id' => $toPlanId] = $this->carryOverService->carryOverLink($this->plan, $from->format('Y-m-d H:i:s'), $to?->format('Y-m-d H:i:s'));
+            if ($to && $mix->placeable_type === Preparation::class) {
+                $seconds = $to->getTimestamp() - $from->getTimestamp();
+                $end     = $this->laneSchedule->latestEnd($busy[$mix->placeable_id], $to->getTimestamp(), $seconds);
+
+                $from->addSeconds($end - $to->getTimestamp());
+                $to->setTimestamp($end);
+                $busy[$mix->placeable_id][] = [$from->getTimestamp(), $end];
+            }
+
+            ['plan_id' => $planId, 'to_plan_id' => $toPlanId, 'created' => $newPlans] =
+                $this->carryOverService->placement($this->plan, $from->format('Y-m-d H:i:s'), $to?->format('Y-m-d H:i:s'));
+
+            $createdPlans = $createdPlans->concat($newPlans);
 
             $mix->update([
+                'plan_id'    => $planId,
                 'from_time'  => $from->format('Y-m-d H:i:s'),
                 'to_time'    => $to?->format('Y-m-d H:i:s'),
                 'to_plan_id' => $toPlanId,
             ]);
         }
+
+        return $createdPlans;
+    }
+
+    /** A time as the details modal shows it: with its date when that isn't $day's. */
+    protected function timeOn($time, $day): ?string
+    {
+        if (!$time) {
+            return null;
+        }
+
+        $time = Carbon::parse($time);
+
+        return $time->format($day && !$time->isSameDay(Carbon::parse($day)) ? 'd M H:i' : 'H:i');
     }
 
     // ─── Details and history ─────────────────────────────────────────────────
@@ -948,8 +991,8 @@ trait RunsLineRuns
             'stages'         => $rate['stages'] ?? $recipe->stages->map(fn(RecipeStage $stage) => ['stage' => $stage->name, 'station' => null, 'rate_label' => null, 'batches_per_hour' => null])->all(),
             'mixes'          => $mixes->map(fn(Event $mix) => [
                 'id'     => $mix->id,
-                'from'   => $mix->from_time ? Carbon::parse($mix->from_time)->format('H:i') : null,
-                'to'     => $mix->to_time ? Carbon::parse($mix->to_time)->format('H:i') : null,
+                'from'   => $this->timeOn($mix->from_time, $event->from_time),
+                'to'     => $this->timeOn($mix->to_time, $mix->from_time),
                 'batch'  => $mix->batch_count,
                 'status' => $mix->status ? (self::EVENT_STATUS_LABELS[$mix->status] ?? $mix->status) : 'Planned',
             ])->all(),
@@ -968,7 +1011,7 @@ trait RunsLineRuns
         return $run ? [
             'id'   => $run->id,
             'name' => $run->recipe?->name ?? $run->name,
-            'from' => $run->from_time ? Carbon::parse($run->from_time)->format('H:i') : null,
+            'from' => $this->timeOn($run->from_time, $mix->from_time),
         ] : null;
     }
 

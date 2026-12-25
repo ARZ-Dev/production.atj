@@ -32,7 +32,7 @@
                 wire:key="ro-{{ $mode }}-lane-track-{{ $row['key'] }}-{{ $lane['type'] }}-{{ $lane['id'] }}"
                 style="height: {{ max($layout['tracks'], 1) * 48 + 12 }}px;">
                 @foreach($layout['items'] as $item)
-                <div class="pbc-card pbc-card--static {{ $item['running'] ? 'pbc-card--running' : '' }}"
+                <div class="pbc-card pbc-card--static {{ $item['running'] ? 'pbc-card--running' : '' }} {{ $item['other_day'] ? 'pbc-card--other-day' : '' }}"
                     wire:key="ro-{{ $mode }}-{{ $item['key'] }}"
                     wire:click="showEventDetails({{ $item['event_id'] }})"
                     style="left: calc(var(--pbc-hour-w) * {{ $item['fromHour'] }}); width: calc(var(--pbc-hour-w) * {{ $item['spanHours'] }} - 4px); top: {{ $item['track'] * 48 + 4 }}px; background-color: {{ $item['color'] }}; color: #fff;"
@@ -42,7 +42,7 @@
                         title="{{ $seg['title'] }}"></div>
                     @endforeach
                     <span class="pbc-card-type">{{ $item['label'] }}</span>
-                    <span class="pbc-card-duration">{{ $item['sub'] }}</span>
+                    <span class="pbc-card-duration">@if($item['other_day'])<i class="bi bi-calendar-event me-1"></i>@endif{{ $item['sub'] }}</span>
                 </div>
                 @endforeach
             </div>

@@ -59,6 +59,45 @@ class InventoryService
             - (float) ($row['quantity_in_process'] ?? 0);
     }
 
+    /**
+     * available() for several items of one warehouse — from the warehouse's
+     * whole stock in one call rather than a call per item. As there, null means
+     * the read failed and an item without a row is a genuine 0.
+     *
+     * @param  array  $pairs  [[item id, item unit id], …]
+     * @return array<string, float|null>  "item id:item unit id" => available
+     */
+    public function availableMany($warehouseId, array $pairs): array
+    {
+        $keyed = [];
+        foreach ($pairs as [$itemId, $itemUnitId]) {
+            $keyed["{$itemId}:{$itemUnitId}"] = [$itemId, $itemUnitId];
+        }
+
+        // For one or two, asking for just those is the smaller read.
+        if (count($keyed) < 3) {
+            return array_map(fn(array $pair) => $this->available($warehouseId, ...$pair), $keyed);
+        }
+
+        $response = $this->api->get('/v1/warehouse-inventories', ['warehouse_id' => $warehouseId]);
+
+        if (!($response['success'] ?? false)) {
+            return array_map(fn() => null, $keyed);
+        }
+
+        $rows = collect($response['data'] ?? [])
+            ->sortByDesc('id')
+            ->keyBy(fn(array $row) => "{$row['item_id']}:{$row['item_unit_id']}");
+
+        return array_map(function (array $pair) use ($rows) {
+            $row = $rows["{$pair[0]}:{$pair[1]}"] ?? [];
+
+            return (float) ($row['quantity'] ?? 0)
+                - (float) ($row['quantity_pending_out'] ?? 0)
+                - (float) ($row['quantity_in_process'] ?? 0);
+        }, $keyed);
+    }
+
     // ─── Writes ──────────────────────────────────────────────
 
     /** Apply a batch of operations atomically. Returns the raw API response. */

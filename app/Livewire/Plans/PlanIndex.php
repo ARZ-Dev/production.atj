@@ -7,6 +7,7 @@ use App\Models\MonthPlan;
 use App\Models\Plan;
 use App\Services\ApiService;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\On;
 use Livewire\Component;
@@ -281,7 +282,11 @@ class PlanIndex extends Component
             return;
         }
 
-        $plan->delete();
+        DB::transaction(function () use ($plan) {
+            $this->deleteMixesPlannedElsewhere([$plan->id]);
+            $plan->delete();
+        });
+
         session()->flash('success', 'Plan deleted.');
     }
 
@@ -298,8 +303,11 @@ class PlanIndex extends Component
             return;
         }
 
-        $monthPlan->plans()->delete();
-        $monthPlan->delete();
+        DB::transaction(function () use ($monthPlan) {
+            $this->deleteMixesPlannedElsewhere($monthPlan->plans()->pluck('id')->all());
+            $monthPlan->plans()->delete();
+            $monthPlan->delete();
+        });
 
         session()->flash('success', 'Monthly plan and its plans were deleted.');
     }
@@ -314,6 +322,18 @@ class PlanIndex extends Component
         return $planIds
             ? Event::whereIn('plan_id', $planIds)->whereNotNull('status')->count()
             : 0;
+    }
+
+    /**
+     * A run's first mixes can be on the plan of the day before. They only
+     * exist for the run, so the unstarted ones go when its plan does.
+     */
+    private function deleteMixesPlannedElsewhere(array $planIds): void
+    {
+        Event::whereIn('feeds_event_id', Event::whereIn('plan_id', $planIds)->pluck('id'))
+            ->whereNotIn('plan_id', $planIds)
+            ->whereNull('status')
+            ->delete();
     }
 
     private function refuseDeletion(int $started, string $what): void

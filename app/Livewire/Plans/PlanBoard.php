@@ -21,6 +21,7 @@ use App\Models\StockIn;
 use App\Models\Waste;
 use App\Services\ApiService;
 use App\Services\InventoryService;
+use App\Services\LaneScheduleService;
 use App\Services\LineRunService;
 use App\Services\PlanCarryOverService;
 use App\Services\RecipeDurationService;
@@ -85,9 +86,6 @@ class PlanBoard extends Component
     /** Per-request cache of resolved placeables ("Type:id" => model|null). */
     protected array $placeableCache = [];
 
-    /** Per-request cache of available stock ("warehouse:item:unit" => float|null). */
-    protected array $availabilityCache = [];
-
     /** Per-request cache of warehouse names (id => name), lazily loaded. */
     protected ?array $warehouseNames = null;
 
@@ -106,14 +104,16 @@ class PlanBoard extends Component
     protected PlanCarryOverService $carryOverService;
     protected InventoryService $inventory;
     protected LineRunService $lineRuns;
+    protected LaneScheduleService $laneSchedule;
 
-    public function boot(ApiService $api, RecipeDurationService $durationService, PlanCarryOverService $carryOverService, InventoryService $inventory, LineRunService $lineRuns): void
+    public function boot(ApiService $api, RecipeDurationService $durationService, PlanCarryOverService $carryOverService, InventoryService $inventory, LineRunService $lineRuns, LaneScheduleService $laneSchedule): void
     {
         $this->api              = $api;
         $this->durationService  = $durationService;
         $this->carryOverService = $carryOverService;
         $this->inventory        = $inventory;
         $this->lineRuns         = $lineRuns;
+        $this->laneSchedule     = $laneSchedule;
     }
 
     public function mount($id): void
@@ -340,9 +340,9 @@ class PlanBoard extends Component
      * Events on one lane. A preparation or line can sit under several
      * production lines, so a lane also matches on the production line.
      */
-    protected function laneEvents(int $productionLineId, array $lane): Collection
+    protected function laneEvents(int $productionLineId, array $lane, ?Collection $events = null): Collection
     {
-        return $this->allEvents
+        return ($events ?? $this->allEvents)
             ->where('placeable_type', $this->classForAlias($lane['type']))
             ->where('placeable_id', $lane['id'])
             ->where('production_line_id', $productionLineId);
@@ -424,9 +424,11 @@ class PlanBoard extends Component
      */
     public function readonlyLaneRows(string $mode): array
     {
-        return array_map(function (array $row) use ($mode) {
-            $row['lanes'] = array_map(function (array $lane) use ($mode, $row) {
-                $events = $this->laneEvents($row['production_line_id'], $lane);
+        $events = $this->allEvents->concat($this->eventsRunHereFromOtherPlans());
+
+        return array_map(function (array $row) use ($mode, $events) {
+            $row['lanes'] = array_map(function (array $lane) use ($mode, $row, $events) {
+                $events = $this->laneEvents($row['production_line_id'], $lane, $events);
 
                 $items = $mode === 'actual'
                     ? $this->actualItems($events)
@@ -440,6 +442,69 @@ class PlanBoard extends Component
 
             return $row;
         }, $this->boardRows());
+    }
+
+    /**
+     * Events planned for another day (same factory) that really ran on this
+     * one — started early, late, or still running. They're part of what
+     * happened on these lanes today.
+     */
+    protected function eventsRunHereFromOtherPlans(): Collection
+    {
+        if (!$this->plan->factory_id) {
+            return collect();
+        }
+
+        $dayStart = Carbon::parse($this->plan->date)->startOfDay();
+        $dayEnd   = $dayStart->copy()->addDay();
+        $at       = DB::raw('COALESCE(happened_at, created_at)');
+
+        return Event::with('eventType', 'recipe', 'productionLine', 'placeable', 'statusLogs', 'pauseActivities', 'recipe.stages')
+            ->whereNotIn('id', $this->allEvents->pluck('id'))
+            ->whereNotNull('placeable_id')
+            ->whereNotNull('status')
+            ->whereHas('plan', fn($q) => $q->where('factory_id', $this->plan->factory_id))
+            ->whereHas('statusLogs', fn($q) => $q->where('action', 'start')->where($at, '<', $dayEnd))
+            ->where(fn($q) => $q
+                ->where('status', '!=', 'terminated')
+                ->orWhereHas('statusLogs', fn($q) => $q->whereIn('action', ['start', 'terminate'])->where($at, '>=', $dayStart)))
+            ->get();
+    }
+
+    /**
+     * Where a real period is drawn: at its hours on this board's day or, for
+     * one of this plan's own events that ran on another day altogether, at its
+     * hours on the day it started — flagged, so the card says which day.
+     *
+     * @return array{0: float, 1: float, 2: Carbon, 3: bool}|null
+     *         [from hour, span hours, day drawn, ran on another day]
+     */
+    protected function boardWindow(Event $event, Carbon $from, Carbon $to): ?array
+    {
+        $day = Carbon::parse($this->plan->date)->startOfDay();
+
+        if ($hours = $this->hoursWindow($from, $to, $day)) {
+            return [...$hours, $day, false];
+        }
+
+        if ((int) $event->plan_id !== (int) $this->plan->id) {
+            return null;
+        }
+
+        $day   = $from->copy()->startOfDay();
+        $hours = $this->hoursWindow($from, $to, $day);
+
+        return $hours ? [...$hours, $day, true] : null;
+    }
+
+    /**
+     * "07:10 – 08:15", with the date on a start that isn't on this board's day
+     * and on an end that isn't on the start's: "25 Dec 07:10 – 08:15".
+     */
+    protected function periodLabel(Carbon $from, ?Carbon $to, string $openLabel): string
+    {
+        return $from->format($from->isSameDay(Carbon::parse($this->plan->date)) ? 'H:i' : 'd M H:i')
+            . ' – ' . ($to ? $to->format($to->isSameDay($from) ? 'H:i' : 'd M H:i') : $openLabel);
     }
 
     /**
@@ -480,13 +545,13 @@ class PlanBoard extends Component
 
             [$start, $end, $running] = $window;
 
-            $hours = $this->hoursWindow($start, $end);
+            $drawn = $this->boardWindow($event, $start, $end);
 
-            if (!$hours) {
+            if (!$drawn) {
                 continue;
             }
 
-            [$fromHour, $spanHours] = $hours;
+            [$fromHour, $spanHours, $day, $otherDay] = $drawn;
 
             $segments       = [];
             $emergencyCount = 0;
@@ -495,7 +560,7 @@ class PlanBoard extends Component
                 $segStart = $activity->happened_at ? Carbon::parse($activity->happened_at) : $activity->created_at;
                 $segEnd   = $activity->ended_at ? Carbon::parse($activity->ended_at) : now();
 
-                $segHours = $this->hoursWindow($segStart, $segEnd);
+                $segHours = $this->hoursWindow($segStart, $segEnd, $day);
 
                 if (!$segHours) {
                     continue;
@@ -529,11 +594,12 @@ class PlanBoard extends Component
                 'event_id'  => $event->id,
                 'color'     => $event->eventType?->color ?? '#818cf8',
                 'label'     => $event->eventType?->name ?? 'No type',
-                'sub'       => $start->format('H:i') . ' – ' . ($running ? 'now' : $end->format('H:i')),
+                'sub'       => $this->periodLabel($start, $running ? null : $end, 'now'),
                 'title'     => ($event->eventType?->name ?? 'No type')
                     . ' — actual ' . $start->format('d M H:i') . ' – ' . ($running ? 'still running' : $end->format('d M H:i'))
                     . ($emergencyCount ? " · {$emergencyCount} emergency event" . ($emergencyCount > 1 ? 's' : '') : ''),
                 'running'   => $running,
+                'other_day' => $otherDay,
                 'fromHour'  => $fromHour,
                 'spanHours' => $spanHours,
                 'segments'  => $segments,
@@ -553,13 +619,13 @@ class PlanBoard extends Component
                 $ongoing = !$activity->ended_at;
                 $end     = $activity->ended_at ? Carbon::parse($activity->ended_at) : now();
 
-                $hours = $this->hoursWindow($start, $end);
+                $drawn = $this->boardWindow($event, $start, $end);
 
-                if (!$hours) {
+                if (!$drawn) {
                     continue;
                 }
 
-                [$fromHour, $spanHours] = $hours;
+                [$fromHour, $spanHours, , $otherDay] = $drawn;
 
                 $typeName = $activity->event_type_name ?: ($activity->eventType?->name ?? 'Emergency');
 
@@ -568,11 +634,12 @@ class PlanBoard extends Component
                     'event_id'  => $event->id,
                     'color'     => '#dc3545',
                     'label'     => $typeName,
-                    'sub'       => $start->format('H:i') . ' – ' . ($ongoing ? 'ongoing' : $end->format('H:i')),
+                    'sub'       => $this->periodLabel($start, $ongoing ? null : $end, 'ongoing'),
                     'title'     => $typeName . ' — ' . ($event->eventType?->name ?? $event->name)
                         . ' · ' . $start->format('d M H:i') . ' – ' . ($ongoing ? 'ongoing' : $end->format('d M H:i'))
                         . ($activity->end_note ? ' · ' . $activity->end_note : ''),
                     'running'   => $ongoing,
+                    'other_day' => $otherDay,
                     'fromHour'  => $fromHour,
                     'spanHours' => $spanHours,
                     'segments'  => [],
@@ -584,12 +651,12 @@ class PlanBoard extends Component
     }
 
     /**
-     * Converts a datetime window to board hours, clipped to this board's
-     * 24h day; null when the window falls entirely outside it.
+     * Converts a datetime window to board hours, clipped to the given 24h
+     * day; null when the window falls entirely outside it.
      */
-    protected function hoursWindow($from, $to): ?array
+    protected function hoursWindow($from, $to, Carbon $day): ?array
     {
-        $dayStart = Carbon::parse($this->plan->date)->startOfDay()->getTimestamp();
+        $dayStart = $day->getTimestamp();
         $dayEnd   = $dayStart + 24 * 60 * 60;
 
         $fromTs = max(Carbon::parse($from)->getTimestamp(), $dayStart);
@@ -716,6 +783,15 @@ class PlanBoard extends Component
             ? Carbon::parse($newFrom)->addMinutes((int) $durationMinutes)->format('Y-m-d H:i:s')
             : null;
 
+        // One event at a time on a preparation or line. Nothing is saved yet,
+        // so the card simply stays where it was.
+        if ($other = $this->laneSchedule->conflict($placeableClass, $placeableId, $event->from_time, $event->to_time, [$event->id])) {
+            $this->dispatch('dropRejected', message: "\"{$target->name}\" is already taken at that time by "
+                . $this->laneSchedule->describe($other) . '.');
+
+            return;
+        }
+
         // Runs past midnight → link the event to the plan of the day it
         // ends on, creating that plan (and month plan) when missing.
         // Moved back before midnight → the link is cleared.
@@ -727,7 +803,11 @@ class PlanBoard extends Component
 
         // The mixes planned for a run move with it.
         if ($oldFrom) {
-            $this->shiftPlannedMixes($event, $oldFrom);
+            $mixPlans = $this->shiftPlannedMixes($event, $oldFrom);
+
+            if ($message = $this->carryOverService->describeCreatedPlans($mixPlans)) {
+                $this->dispatch('carryOverPlanCreated', message: "Its mixes start on another day — {$message}");
+            }
         }
 
         if ($message = $this->carryOverService->describeCreatedPlans($createdPlans)) {
@@ -931,7 +1011,8 @@ class PlanBoard extends Component
         $this->actionInputs = $this->startRows($event);
 
         $this->eventAction = array_merge($this->baseActionPayload($event, 'start'), [
-            'has_recipe' => $hasRecipe,
+            'has_recipe'  => $hasRecipe,
+            'batch_count' => $hasRecipe ? $this->batchCountFor($event) : 1,
         ]);
     }
 
@@ -940,14 +1021,20 @@ class PlanBoard extends Component
     {
         $hasRecipe = (bool) $event->eventType?->has_recipe && $event->recipe;
 
+        $this->primeItems($event, $hasRecipe ? $event->recipe->inputs : ($event->eventType?->eventTypeItems ?? collect()));
+
         if ($hasRecipe) {
-            // Recipe events: the recipe's inputs, with their planned quantity.
+            // Recipe events: the recipe's inputs — stated per batch — times
+            // the event's batch count.
+            $batchCount = $this->batchCountFor($event);
+
             $rows = $event->recipe->inputs
-                ->map(fn(RecipeInput $input) => $this->quantityRow(
+                ->map(fn(RecipeInput $input) => $this->perBatchRow(
                     $input->item_type_id,
                     $input->item_id,
                     $input->item_unit_id,
                     (float) $input->quantity,
+                    $batchCount,
                     recipeInputId: $input->id,
                 ))
                 ->values()
@@ -1010,6 +1097,8 @@ class PlanBoard extends Component
      */
     protected function withAvailableStock(Event $event, array $rows): array
     {
+        $pairs = [];
+
         foreach ($rows as $i => $row) {
             $warehouseId = $this->outWarehouseId($event, $row['item_type_id'] ?? null);
             $itemId      = (int) ($row['item_id'] ?? 0);
@@ -1017,28 +1106,24 @@ class PlanBoard extends Component
 
             $rows[$i]['warehouse_id']       = $warehouseId;
             $rows[$i]['warehouse_name']     = $warehouseId ? $this->warehouseName($warehouseId) : null;
-            $rows[$i]['available_quantity'] = ($warehouseId && $itemId && $unitId)
-                ? $this->availableStock($warehouseId, $itemId, $unitId)
-                : null;
+            $rows[$i]['available_quantity'] = null;
+
+            if ($warehouseId && $itemId && $unitId) {
+                $pairs[$warehouseId][$i] = [$itemId, $unitId];
+            }
+        }
+
+        // One read per warehouse, not per row. Null (shown as "—") when the
+        // warehouse's stock couldn't be read.
+        foreach ($pairs as $warehouseId => $rowPairs) {
+            $available = $this->inventory->availableMany($warehouseId, $rowPairs);
+
+            foreach ($rowPairs as $i => [$itemId, $unitId]) {
+                $rows[$i]['available_quantity'] = $available["{$itemId}:{$unitId}"];
+            }
         }
 
         return $rows;
-    }
-
-    /**
-     * Available = on-hand - pending out - in process, the same formula
-     * stockAvailable() checks against. Null when the parent service can't be
-     * reached, so the modal degrades to "-" instead of failing to open.
-     */
-    protected function availableStock(int $warehouseId, int $itemId, int $itemUnitId): ?float
-    {
-        $key = "{$warehouseId}:{$itemId}:{$itemUnitId}";
-
-        if (!array_key_exists($key, $this->availabilityCache)) {
-            $this->availabilityCache[$key] = $this->inventory->available($warehouseId, $itemId, $itemUnitId);
-        }
-
-        return $this->availabilityCache[$key];
     }
 
     /** Warehouse names live in the parent service; fall back to the id when it's down. */
@@ -1108,7 +1193,7 @@ class PlanBoard extends Component
         $recipe     = $event->recipe;
         $batchCount = $this->batchCountFor($event);
 
-        $output = $this->producedRow(
+        $output = $this->perBatchRow(
             $recipe->item_type_id,
             $event->item_id ?: $recipe->item_id,
             $recipe->item_unit_id,
@@ -1120,7 +1205,7 @@ class PlanBoard extends Component
         ];
 
         $sides = $recipe->sideProducts
-            ->map(fn(RecipeSideProduct $side) => $this->producedRow(
+            ->map(fn(RecipeSideProduct $side) => $this->perBatchRow(
                 $side->item_type_id,
                 $side->item_id,
                 $side->item_unit_id,
@@ -1179,9 +1264,9 @@ class PlanBoard extends Component
 
     /**
      * How many batches this event runs. Recipe quantities are stated per
-     * batch, so produced amounts scale by it. batch_count is a free-text
-     * column and is only set on recipe events — anything missing or not a
-     * positive number means a single batch.
+     * batch, so consumed and produced amounts scale by it. batch_count is a
+     * text column and is only set on recipe events — anything missing or not
+     * a positive number means a single batch.
      */
     protected function batchCountFor(Event $event): float
     {
@@ -1191,19 +1276,21 @@ class PlanBoard extends Component
     }
 
     /**
-     * A produced-quantity row (finished item or side product). The recipe
-     * states the amount for one batch, so the planned total is that amount
-     * × the event's batch count; both halves stay on the row so the end modal
-     * can show the multiplication rather than just its result.
+     * A recipe quantity's row (input, finished item or side product). The
+     * recipe states the amount for one batch, so the planned total is that
+     * amount × the event's batch count; both halves stay on the row so the
+     * modals can show the multiplication rather than just its result. Rounded
+     * to the 4 decimals event_quantities keeps, so 0.015 × 3 isn't 0.0449….
      */
-    protected function producedRow(?int $itemTypeId, ?int $itemId, ?int $itemUnitId, float $perBatch, float $batchCount, ?int $recipeSideProductId = null): array
+    protected function perBatchRow(?int $itemTypeId, ?int $itemId, ?int $itemUnitId, float $perBatch, float $batchCount, ?int $recipeInputId = null, ?int $recipeSideProductId = null): array
     {
         return array_merge(
             $this->quantityRow(
                 $itemTypeId,
                 $itemId,
                 $itemUnitId,
-                $perBatch * $batchCount,
+                round($perBatch * $batchCount, 4),
+                recipeInputId: $recipeInputId,
                 recipeSideProductId: $recipeSideProductId,
             ),
             [
@@ -1366,6 +1453,34 @@ class PlanBoard extends Component
         }
 
         return $this->itemTypeNames[$itemTypeId] ?? null;
+    }
+
+    /**
+     * Load the items of these lines (recipe inputs, event type items) from
+     * their source warehouses' item lists — one call per warehouse instead of
+     * one per item, which took seconds on a long recipe. What a list doesn't
+     * have (an item the warehouse isn't set to hold, or one made inactive) is
+     * still fetched on its own by itemAndUnitNames().
+     */
+    protected function primeItems(Event $event, Collection $lines): void
+    {
+        $lines
+            ->filter(fn($line) => $line->item_id && !array_key_exists($line->item_id, $this->itemCache))
+            ->unique('item_id')
+            ->groupBy(fn($line) => $this->outWarehouseId($event, $line->item_type_id) ?? 0)
+            ->each(function (Collection $lines, int $warehouseId) {
+                // For one or two, asking for just those is the smaller read.
+                if (!$warehouseId || $lines->count() < 3) {
+                    return;
+                }
+
+                $items = $this->api->get("/v1/warehouses/{$warehouseId}/items")['data'] ?? [];
+
+                $this->itemCache += collect($items)
+                    ->whereIn('id', $lines->pluck('item_id'))
+                    ->keyBy('id')
+                    ->all();
+            });
     }
 
     protected function itemAndUnitNames(?int $itemId, ?int $itemUnitId): array
@@ -2106,10 +2221,15 @@ class PlanBoard extends Component
             $needed[$key]['quantity'] += $qty;
         }
 
-        foreach ($needed as $entry) {
+        $stock = $this->inventory->availableMany(
+            $warehouseId,
+            array_map(fn(array $entry) => [$entry['item_id'], $entry['item_unit_id']], array_values($needed))
+        );
+
+        foreach ($needed as $key => $entry) {
             // An unreadable inventory counts as zero here, as it always has:
             // a start is never let through on a failed lookup.
-            $available = $this->inventory->available($warehouseId, $entry['item_id'], $entry['item_unit_id']) ?? 0.0;
+            $available = $stock[$key] ?? 0.0;
 
             if ($entry['quantity'] > $available + 1e-6) {
                 $this->dispatch('swal:error', [
@@ -2181,6 +2301,10 @@ class PlanBoard extends Component
         // Block the start if any consumed item is not available in the
         // warehouse it comes from, before touching the event or its holds.
         if (!$this->stockAvailableForGroups($grouped, 'Cannot start event')) {
+            // Show the stock the start was refused on — it may have dropped
+            // since the window opened — so every short row turns red.
+            $this->actionInputs = $this->withAvailableStock($event, $this->actionInputs);
+
             return;
         }
 
@@ -2745,6 +2869,11 @@ class PlanBoard extends Component
             'color'                => $event->eventType?->color ?? '#818cf8',
             'has_recipe'           => $hasRecipe,
             'is_carry_over'        => $isCarryOver,
+            // Planned into this day from an earlier one; otherwise another
+            // day's event is here because it really ran on this one.
+            'runs_into_day'        => $isCarryOver && $crossesMidnight
+                && Carbon::parse($event->from_time)->lt(Carbon::parse($this->plan->date)->startOfDay())
+                && Carbon::parse($event->to_time)->gt(Carbon::parse($this->plan->date)->startOfDay()),
             'crosses_midnight'     => $crossesMidnight,
             'to_day_offset'        => $toDayOffset,
             'plan_date'            => Carbon::parse($event->plan->date)->format('d M Y'),
