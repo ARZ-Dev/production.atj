@@ -89,18 +89,30 @@ class RecipeDurationService
             return null;
         }
 
-        $requiredQty = (float) $recipe->quantity_per_batch * $this->batches($event);
-
         $units      = $this->api->get("/v1/items/{$event->item_id}")['data']['units'] ?? [];
         $recipeUnit = collect($units)->firstWhere('id', $recipe->item_unit_id);
 
         // formula = qty of basic units needed to make 1 of that unit
         // (the basic unit's own formula is 1) — unit -> basic: multiply.
-        $formula  = (float) ($recipeUnit['formula'] ?? 1) ?: 1;
-        $basicQty = $requiredQty * $formula;
+        $formula = (float) ($recipeUnit['formula'] ?? 1) ?: 1;
 
-        $durationHours = $basicQty / (float) $capacity->capacity;
+        $minutes = $this->preparationMinutes($recipe, $this->batches($event), (float) $capacity->capacity, $formula);
 
-        return (string) round($durationHours * 60);
+        return $minutes !== null ? (string) round($minutes) : null;
+    }
+
+    /**
+     * Exact minutes $batches of $recipe take on a preparation making
+     * $capacity an hour. A capacity is in the item's basic unit; $formula is
+     * how many of those one of the recipe's unit holds. Null without a
+     * capacity or a quantity per batch.
+     */
+    public function preparationMinutes(Recipe $recipe, float $batches, ?float $capacity, float $formula): ?float
+    {
+        $perBatch = (float) $recipe->quantity_per_batch;
+
+        return $capacity > 0 && $perBatch > 0
+            ? $perBatch * $batches * $formula / $capacity * 60
+            : null;
     }
 }

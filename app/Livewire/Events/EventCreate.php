@@ -7,6 +7,7 @@ use App\Models\Event;
 use App\Models\EventType;
 use App\Models\Line;
 use App\Models\Plan;
+use App\Models\Preparation;
 use App\Models\Recipe;
 use App\Services\ApiService;
 use App\Services\InventoryService;
@@ -15,6 +16,7 @@ use App\Services\LineRunService;
 use App\Services\PlanCarryOverService;
 use App\Services\RecipeDurationService;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
@@ -660,7 +662,7 @@ class EventCreate extends Component
         }
     }
 
-    // ─── Line runs ───────────────────────────────────────────────────────────
+    // ─── Line run and preparation panels ─────────────────────────────────────
 
     /**
      * What the popup shows for a row whose recipe has stages: every line of
@@ -682,22 +684,12 @@ class EventCreate extends Component
             return null;
         }
 
-        $placedId = ($row['placeable_type'] ?? null) === Line::class && !empty($row['placeable_id']) ? (int) $row['placeable_id'] : null;
-        $lines    = Line::with('stations.type')
-            ->when($row['event_type_id'] ?? null, fn($q, $typeId) => $q->whereHas('eventTypes', fn($t) => $t->where('event_types.id', $typeId)))
-            ->when($this->plan->factory_id, fn($q, $factoryId) => $q->whereHas('productionLines', fn($p) => $p->where('factory_id', $factoryId)))
-            ->orderBy('name')
-            ->get();
-
-        // The line it's on, even should it no longer take the event type.
-        if ($placedId && !$lines->contains('id', $placedId) && ($placedLine = Line::with('stations.type')->find($placedId))) {
-            $lines->prepend($placedLine);
-        }
-
+        $placedId = $this->placedOn($row, Line::class);
+        $lines    = $this->lanesFor(Line::class, $row, ['stations.type']);
         $batches  = $this->lineRuns->number($row['batch_count'] ?? null) ?: 1.0;
         $perBatch = (float) ($recipe->quantity_per_batch ?: 1);
 
-        $lineRows = $lines->map(function (Line $line) use ($recipe, $batches, $perBatch, $placedId) {
+        $lineRows = $this->rankLanes($lines->map(function (Line $line) use ($recipe, $batches, $perBatch, $placedId) {
             $rate    = $this->lineRuns->lineRate($recipe, $line);
             $perHour = $rate['batches_per_hour'];
 
@@ -713,67 +705,229 @@ class EventCreate extends Component
                 // Exact minutes, so a run shorter than a minute still reads as
                 // having a rate.
                 'minutes'      => $perHour ? $batches / $perHour * 60 : null,
-                'fastest'      => false,
             ];
-        })
-            // Placed first, then quickest, lines without a rate last.
-            ->sortBy(fn(array $line) => [$line['placed'] ? 0 : 1, $line['minutes'] === null ? 1 : 0, $line['minutes'] ?? 0, $line['name']])
-            ->values()
-            ->all();
+        }));
 
-        $timed = array_filter($lineRows, fn(array $line) => $line['minutes'] !== null);
-
-        if (count($lineRows) > 1 && $timed) {
-            $fastest = min(array_column($timed, 'minutes'));
-
-            foreach ($lineRows as &$line) {
-                $line['fastest'] = $line['minutes'] !== null && abs($line['minutes'] - $fastest) < 1e-9;
-            }
-            unset($line);
-        }
-
-        // Stock from the warehouse each line would take a material from: the
-        // placed line's alone, or every candidate's while it's unplaced (they
-        // usually agree, so it's one figure).
-        $sourceLines = $placedId ? $lines->where('id', $placedId) : $lines;
-        $stock       = [];
-
-        $materials = array_values(array_map(function (array $material) use ($sourceLines, &$stock) {
-            $warehouseIds = $sourceLines
-                ->map(fn(Line $line) => $this->lineRuns->warehouseFor($line, $material['item_type_id']))
-                ->filter()
-                ->unique()
-                ->values();
-
-            $rows = $warehouseIds->map(function (int $warehouseId) use ($material, &$stock) {
-                $key = "{$warehouseId}:{$material['item_id']}:{$material['item_unit_id']}";
-
-                if (!array_key_exists($key, $stock)) {
-                    $stock[$key] = $this->inventory->available($warehouseId, $material['item_id'], $material['item_unit_id']);
-                }
-
-                return ['warehouse_name' => $this->warehouseName($warehouseId), 'available' => $stock[$key]];
-            })->all();
-
-            return $material + [
-                'stock' => $rows,
-                'short' => collect($rows)->contains(fn(array $s) => $s['available'] !== null && $s['available'] + 1e-6 < $material['total']),
-            ];
-        }, $this->lineRuns->materials($recipe, $batches)));
-
-        $timedRows = array_values(array_filter($lineRows, fn(array $line) => $line['minutes'] !== null));
+        $materials = $this->withStock(
+            $this->lineRuns->materials($recipe, $batches),
+            $placedId ? $lines->where('id', $placedId) : $lines,
+            fn(Line $line, ?int $itemTypeId) => $this->lineRuns->warehouseFor($line, $itemTypeId)
+        );
 
         return [
             'placed'          => (bool) $placedId,
             'lines'           => $lineRows,
-            // What the header quotes: the placed line, else the fastest.
-            'lead'            => $placedId ? ($lineRows[0] ?? null) : ($timedRows[0] ?? null),
+            'lead'            => $this->leadLane($lineRows),
             'per_batch'       => $perBatch,
             'output_quantity' => $batches * $perBatch,
             'output_unit'     => $this->lineRuns->unitName((int) $recipe->item_id, $recipe->item_unit_id) ?? '',
             'materials'       => $materials,
             'short'           => count(array_filter($materials, fn(array $m) => $m['short'])),
         ];
+    }
+
+    /**
+     * The same for a row that goes on a preparation (a mix): every
+     * preparation of the plan's factory that takes its event type — how much
+     * of the item it makes an hour and how long the batches take there — and
+     * the ingredients, with what each warehouse holds now. Null for a line
+     * run, and for a recipe without stages whose event type only lines take
+     * (a line's speed comes from the stages).
+     */
+    private function preparationInfo(array $row): ?array
+    {
+        if (empty($row['event_type_has_recipe']) || empty($row['recipe_id'])) {
+            return null;
+        }
+
+        $recipe = Recipe::with('stages', 'inputs')->find($row['recipe_id']);
+
+        if (!$recipe || $this->lineRuns->isStaged($recipe) || $this->placedOn($row, Line::class)) {
+            return null;
+        }
+
+        $placedId = $this->placedOn($row, Preparation::class);
+
+        if (!$placedId) {
+            $eventType = EventType::withCount('preparations', 'lines')->find($row['event_type_id'] ?? null);
+
+            if (!$eventType?->preparations_count && $eventType?->lines_count) {
+                return null;
+            }
+        }
+
+        $started      = !empty($row['started']);
+        $preparations = $this->lanesFor(Preparation::class, $row, [
+            'productionLines',
+            'capacities' => fn($q) => $q->where('item_id', $recipe->item_id),
+        ]);
+
+        // It can't move any more, so the others are no use.
+        if ($started && $placedId) {
+            $preparations = $preparations->where('id', $placedId)->values();
+        }
+
+        $batches  = $this->lineRuns->number($row['batch_count'] ?? null) ?: 1.0;
+        $perBatch = (float) $recipe->quantity_per_batch;
+        $formula  = $this->lineRuns->unitFormula((int) $recipe->item_id, $recipe->item_unit_id);
+
+        $lanes = $this->rankLanes($preparations->map(function (Preparation $preparation) use ($recipe, $batches, $formula, $placedId) {
+            // In the item's basic unit, as its capacity page keeps it.
+            $capacity = (float) $preparation->capacities->first()?->capacity;
+            $into     = $preparation->destinationWarehouseId();
+
+            return [
+                'id'            => $preparation->id,
+                'name'          => $preparation->name,
+                'placed'        => $preparation->id === $placedId,
+                'feeds'         => $preparation->productionLines
+                    ->when($this->plan->factory_id, fn($lines, $factoryId) => $lines->where('factory_id', $factoryId))
+                    ->pluck('name')
+                    ->join(', '),
+                'from'          => $recipe->inputs
+                    ->map(fn($input) => $preparation->sourceWarehouseFor($input->item_type_id ? (int) $input->item_type_id : null))
+                    ->filter()
+                    ->unique()
+                    ->map(fn(int $id) => $this->warehouseName($id))
+                    ->join(', '),
+                'into'          => $into ? $this->warehouseName($into) : null,
+                'per_hour'      => $capacity > 0 ? $capacity / $formula : null,
+                'minutes'       => $this->durationService->preparationMinutes($recipe, $batches, $capacity, $formula),
+                'batch_minutes' => $this->durationService->preparationMinutes($recipe, 1.0, $capacity, $formula),
+            ];
+        }));
+
+        $sources = $placedId ? $preparations->where('id', $placedId) : $preparations;
+
+        // The ingredients' names and units, a warehouse at a time.
+        $recipe->inputs
+            ->groupBy(fn($input) => $sources->first()?->sourceWarehouseFor($input->item_type_id ? (int) $input->item_type_id : null) ?? 0)
+            ->each(fn($inputs, $warehouseId) => $warehouseId ? $this->lineRuns->primeItems($warehouseId, $inputs->pluck('item_id')) : null);
+
+        $materials = $this->lineRuns->materials($recipe, $batches);
+
+        // A started event already holds its ingredients: what's left in stock
+        // says nothing about it.
+        $materials = $started
+            ? array_values(array_map(fn(array $material) => $material + ['stock' => [], 'short' => false], $materials))
+            : $this->withStock($materials, $sources, fn(Preparation $preparation, ?int $itemTypeId) => $preparation->sourceWarehouseFor($itemTypeId));
+
+        return [
+            'placed'          => (bool) $placedId,
+            'started'         => $started,
+            'lanes'           => $lanes,
+            'lead'            => $this->leadLane($lanes),
+            'batches'         => $batches,
+            'per_batch'       => $perBatch ?: null,
+            'output_quantity' => $perBatch ? $batches * $perBatch : null,
+            'output_unit'     => $this->lineRuns->unitName((int) $recipe->item_id, $recipe->item_unit_id) ?? '',
+            'item_name'       => $this->lineRuns->itemAndUnitNames((int) $recipe->item_id, null)[0],
+            'materials'       => $materials,
+            'short'           => count(array_filter($materials, fn(array $m) => $m['short'])),
+        ];
+    }
+
+    /** The preparation or line (whichever $class is) the row's event is placed on. */
+    private function placedOn(array $row, string $class): ?int
+    {
+        return ($row['placeable_type'] ?? null) === $class && !empty($row['placeable_id']) ? (int) $row['placeable_id'] : null;
+    }
+
+    /**
+     * The preparations or lines the row's event could go on: those of the
+     * plan's factory that take its event type, and the one it's on even
+     * should it no longer do so.
+     */
+    private function lanesFor(string $class, array $row, array $with): Collection
+    {
+        $lanes = $class::with($with)
+            ->when($row['event_type_id'] ?? null, fn($q, $typeId) => $q->whereHas('eventTypes', fn($t) => $t->where('event_types.id', $typeId)))
+            ->when($this->plan->factory_id, fn($q, $factoryId) => $q->whereHas('productionLines', fn($p) => $p->where('factory_id', $factoryId)))
+            ->orderBy('name')
+            ->get();
+
+        $placedId = $this->placedOn($row, $class);
+
+        if ($placedId && !$lanes->contains('id', $placedId) && ($placed = $class::with($with)->find($placedId))) {
+            $lanes->prepend($placed);
+        }
+
+        return $lanes;
+    }
+
+    /**
+     * Placed first, then quickest, those without a rate last — the quickest
+     * of several marked.
+     */
+    private function rankLanes(Collection $rows): array
+    {
+        $fastest = $rows->count() > 1 ? $rows->pluck('minutes')->reject(fn($minutes) => $minutes === null)->min() : null;
+
+        return $rows
+            ->map(fn(array $lane) => $lane + [
+                'fastest' => $fastest !== null && $lane['minutes'] !== null && abs($lane['minutes'] - $fastest) < 1e-9,
+            ])
+            ->sortBy(fn(array $lane) => [$lane['placed'] ? 0 : 1, $lane['minutes'] === null ? 1 : 0, $lane['minutes'] ?? 0, $lane['name']])
+            ->values()
+            ->all();
+    }
+
+    /** What a panel's header quotes: the lane it's placed on, else the fastest. */
+    private function leadLane(array $ranked): ?array
+    {
+        $first = $ranked[0] ?? null;
+
+        return $first && ($first['placed'] || $first['minutes'] !== null) ? $first : null;
+    }
+
+    /**
+     * Materials with what's in stock in each warehouse the lanes would take
+     * them from (they usually agree, so it's one figure), read a warehouse at
+     * a time. An item listed twice counts together, as it does at Start.
+     *
+     * @param  callable  $warehouseFor  fn($lane, ?int $itemTypeId): ?int
+     */
+    private function withStock(array $materials, Collection $lanes, callable $warehouseFor): array
+    {
+        $materials = array_values($materials);
+        $sources   = [];
+        $pairs     = [];
+        $needed    = [];
+
+        foreach ($materials as $i => $material) {
+            $key         = "{$material['item_id']}:{$material['item_unit_id']}";
+            $sources[$i] = $lanes->map(fn($lane) => $warehouseFor($lane, $material['item_type_id']))->filter()->unique()->values()->all();
+
+            foreach ($sources[$i] as $warehouseId) {
+                $pairs[$warehouseId][$key]  = [$material['item_id'], $material['item_unit_id']];
+                $needed[$warehouseId][$key] = ($needed[$warehouseId][$key] ?? 0.0) + $material['total'];
+            }
+        }
+
+        $available = [];
+        foreach ($pairs as $warehouseId => $warehousePairs) {
+            $available[$warehouseId] = $this->inventory->availableMany($warehouseId, array_values($warehousePairs));
+        }
+
+        foreach ($materials as $i => $material) {
+            $key  = "{$material['item_id']}:{$material['item_unit_id']}";
+            $rows = array_map(function (int $warehouseId) use ($key, $available, $needed) {
+                $stock = $available[$warehouseId][$key] ?? null;
+
+                return [
+                    'warehouse_name' => $this->warehouseName($warehouseId),
+                    'available'      => $stock,
+                    'short'          => $stock !== null && $stock + 1e-6 < $needed[$warehouseId][$key],
+                ];
+            }, $sources[$i]);
+
+            $materials[$i] += [
+                'stock' => $rows,
+                'short' => in_array(true, array_column($rows, 'short'), true),
+            ];
+        }
+
+        return $materials;
     }
 
     private function warehouseName(int $warehouseId): string
@@ -789,16 +943,20 @@ class EventCreate extends Component
     {
         // Worked out on every render rather than stored, so the panel can never
         // lag behind the fields it describes.
-        $runs = [];
+        $runs         = [];
+        $preparations = [];
 
         foreach ($this->events as $index => $row) {
             if ($info = $this->runInfo($row)) {
                 $runs[$index] = $info;
+            } elseif ($info = $this->preparationInfo($row)) {
+                $preparations[$index] = $info;
             }
         }
 
         return view('livewire.events.event-create', [
-            'runs' => $runs,
+            'runs'         => $runs,
+            'preparations' => $preparations,
         ]);
     }
 }

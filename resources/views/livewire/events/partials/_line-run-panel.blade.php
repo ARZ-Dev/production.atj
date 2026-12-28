@@ -120,39 +120,7 @@
         @endif
 
         @if($run['materials'])
-        <table class="ec-run-materials">
-            <thead>
-                <tr>
-                    <th>Stage</th>
-                    <th>Material</th>
-                    <th class="text-end">Needed</th>
-                    <th class="text-end">In stock now</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach($run['materials'] as $material)
-                <tr>
-                    <td class="text-muted">{{ $material['stage'] ?? '—' }}</td>
-                    <td>{{ $material['item_name'] }}</td>
-                    <td class="text-end">{{ $ecQty($material['total'], 3) }} {{ $material['unit_name'] }}</td>
-                    <td class="text-end">
-                        @forelse($material['stock'] as $stock)
-                        <div>
-                            @if($stock['available'] === null)
-                                <span class="text-muted">—</span>
-                            @else
-                                <span class="{{ $stock['available'] + 1e-6 < $material['total'] ? 'text-danger' : 'text-success' }}">{{ $ecQty($stock['available'], 3) }}</span>
-                            @endif
-                            <div class="ec-run-where">{{ $stock['warehouse_name'] }}</div>
-                        </div>
-                        @empty
-                        <span class="text-muted">—</span>
-                        @endforelse
-                    </td>
-                </tr>
-                @endforeach
-            </tbody>
-        </table>
+        @include('livewire.events.partials._panel-materials', ['materials' => $run['materials']])
         <div class="ec-run-note">
             <i class="bi bi-info-circle"></i>
             Nothing is taken at Start — dough is mixed while the line runs. Stock moves once, when the run ends, from what is counted at each station.

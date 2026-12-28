@@ -1,6 +1,6 @@
 <div class="ec-root">
     @php
-        // Quantities in the line-run panel: separators, at most $dp decimals, no trailing zeros.
+        // Quantities in the line-run and preparation panels: separators, at most $dp decimals, no trailing zeros.
         $ecQty = function ($n, int $dp = 2) {
             if ($n === null) {
                 return '—';
@@ -176,7 +176,7 @@
                         @enderror
                     </div>
 
-                    @unless(!empty($runs[$index]))
+                    @unless(!empty($runs[$index]) || !empty($preparations[$index]))
                     <div class="col-12 col-md-6">
                         <div class="ec-field-label">Duration</div>
                         <div class="ec-duration-note">
@@ -210,6 +210,9 @@
                      stations: what it makes, how long it takes and what it uses. --}}
                 @if(!empty($runs[$index]))
                 @include('livewire.events.partials._line-run-panel', ['run' => $runs[$index]])
+                @elseif(!empty($preparations[$index]))
+                {{-- The same for a mix: the preparations it can go on. --}}
+                @include('livewire.events.partials._preparation-panel', ['prep' => $preparations[$index]])
                 @endif
 
             </div>
