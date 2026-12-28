@@ -27,9 +27,9 @@ use Illuminate\Support\Facades\DB;
  *    (the emergency-event modal) that records either a stop of the whole
  *    line — a pause, charged to a station — or a station stop, one station
  *    down while the rest run on, which is an emergency event with a station.
- *  - End: what each station counted, its rejects and leftovers, and what was
- *    used of each material; checked, then stock moves in one batch. Rejects,
- *    leftovers and the tolerance are off while LineRunService::LOSS_FIELDS is.
+ *  - End: what each station used and wasted, and what was used of each
+ *    material; checked, then stock moves in one batch. Rework, leftovers and
+ *    the tolerance are off while LineRunService::LOSS_FIELDS is.
  *
  * Expects the host component's $lineRuns, $inventory, $durationService,
  * $carryOverService, $laneSchedule, $plan, $eventAction, $actionTime, $actionNotes and its
@@ -426,10 +426,11 @@ trait RunsLineRuns
     // ─── End ─────────────────────────────────────────────────────────────────
 
     /**
-     * The End form: per station what it made (counted or worked back from the
-     * next), its rejects and where they go, its leftovers; per material what
-     * was used: put in − left over. What was put in is filled in from the
-     * run's mixes; left blank, the recipe figure is what was used.
+     * The End form: per station what it used — 'good', what went on to the
+     * next one, or into stock from the last; left blank, worked back from the
+     * next — and its waste ('rejects'); per material what was used: put in −
+     * left over. What was put in is filled in from the run's mixes; left
+     * blank, the recipe figure is what was used.
      */
     protected function prepareRunEndModal(Event $event): bool
     {
@@ -454,7 +455,7 @@ trait RunsLineRuns
 
         foreach ($stages as $stage) {
             $isLast = $stage->id === $last->id;
-            // Rejects and stage leftovers are hidden while LOSS_FIELDS is off.
+            // Rework and stage leftovers are hidden while LOSS_FIELDS is off.
             $rework = LineRunService::LOSS_FIELDS && $stage->canRework();
 
             $this->runEnd['stages']['s' . $stage->id] = [
@@ -463,8 +464,10 @@ trait RunsLineRuns
                 'is_last'         => $isLast,
                 'count_per_batch' => $this->lineRuns->countPerBatch($stage, $recipe),
                 'count_unit'      => $isLast ? $unit : $this->lineRuns->stageUnit($recipe, $stage),
+                // In kg, not in pieces.
+                'weighed'         => !$isLast && !$stage->output_item_unit_id,
                 // The last station's counter is the hourly counts' one.
-                'made'            => $isLast && $lastCount ? $this->plainNumber($lastCount->counter) : '',
+                'good'            => $isLast && $lastCount ? $this->plainNumber($lastCount->counter) : '',
                 'rejects'         => '',
                 'reject_reason'   => '',
                 'reject_action'   => $rework ? ($stage->reject_action ?: 'waste') : 'waste',
@@ -526,7 +529,8 @@ trait RunsLineRuns
                 'name'            => $stage['name'],
                 'count_per_batch' => (float) $stage['count_per_batch'],
                 'count_unit'      => $stage['count_unit'],
-                'made'            => $stage['made'],
+                'weighed'         => !empty($stage['weighed']),
+                'good'            => $stage['good'],
                 'rejects'         => $stage['rejects'],
                 'leftover'        => !empty($stage['has_leftover']) ? $stage['leftover'] : null,
                 'is_last'         => !empty($stage['is_last']),
@@ -561,10 +565,11 @@ trait RunsLineRuns
         $rules = [];
 
         foreach ($this->runEnd['stages'] ?? [] as $key => $stage) {
-            $rules["runEnd.stages.{$key}.made"] = (!empty($stage['is_last']) ? 'required' : 'nullable') . '|numeric|min:0';
+            // Up to what the quantity columns hold.
+            $rules["runEnd.stages.{$key}.good"]    = (!empty($stage['is_last']) ? 'required' : 'nullable') . '|numeric|min:0|max:999999';
+            $rules["runEnd.stages.{$key}.rejects"] = 'nullable|numeric|min:0|max:999999';
 
             if (LineRunService::LOSS_FIELDS) {
-                $rules["runEnd.stages.{$key}.rejects"]       = 'nullable|numeric|min:0';
                 $rules["runEnd.stages.{$key}.reject_reason"] = 'nullable|string|max:255';
                 $rules["runEnd.stages.{$key}.reject_action"] = !empty($stage['can_rework']) ? 'required|in:waste,rework' : 'required|in:waste';
                 $rules["runEnd.stages.{$key}.leftover"]      = 'nullable|numeric|min:0';
@@ -584,7 +589,7 @@ trait RunsLineRuns
     protected function sanitizeRunEnd(): void
     {
         foreach ($this->runEnd['stages'] ?? [] as $key => $stage) {
-            foreach (['made', 'rejects', 'leftover'] as $field) {
+            foreach (['good', 'rejects', 'leftover'] as $field) {
                 $this->runEnd['stages'][$key][$field] = str_replace(',', '', (string) ($stage[$field] ?? ''));
             }
         }
@@ -603,11 +608,15 @@ trait RunsLineRuns
         $this->sanitizeRunEnd();
 
         $this->validate($this->runEndRules(), [
-            'runEnd.stages.*.made.required' => 'Enter how many were made.',
-            'runEnd.stages.*.made.numeric'  => 'Must be a number.',
+            'runEnd.stages.*.good.required'   => 'Enter how many were made.',
+            'runEnd.stages.*.good.numeric'    => 'Must be a number.',
+            'runEnd.stages.*.good.min'        => 'Can\'t be below 0.',
+            'runEnd.stages.*.good.max'        => 'Too large.',
             'runEnd.stages.*.rejects.numeric' => 'Must be a number.',
-            'runEnd.inputs.*.fed.numeric'   => 'Must be a number.',
-            'runEnd.inputs.*.left.numeric'  => 'Must be a number.',
+            'runEnd.stages.*.rejects.min'     => 'Can\'t be below 0.',
+            'runEnd.stages.*.rejects.max'     => 'Too large.',
+            'runEnd.inputs.*.fed.numeric'     => 'Must be a number.',
+            'runEnd.inputs.*.left.numeric'    => 'Must be a number.',
         ]);
 
         $line = $this->lineRuns->lineOf($event);
@@ -718,7 +727,7 @@ trait RunsLineRuns
                 }
             }
 
-            // ── Stations: what each made, its rejects and leftovers.
+            // ── Stations: what went through each, its waste and leftovers.
             foreach ($this->runEnd['stages'] as $key => $form) {
                 $stage   = $stages->get($form['id']);
                 $figures = $result['stages'][$key];
@@ -730,12 +739,12 @@ trait RunsLineRuns
                     'unit_name'        => $form['count_unit'],
                     'planned_quantity' => round($batches * (float) $form['count_per_batch'], 4),
                     'actual_quantity'  => $figures['made'],
-                    // A figure worked back from the next station, not counted.
+                    // What it used was worked back from the next station, not entered.
                     'reason'           => $figures['made_derived'] ? 'worked out' : 'counted',
                 ]);
 
                 if ($figures['rejects'] > 0) {
-                    $rework   = $form['reject_action'] === 'rework' && $stage->canRework();
+                    $rework   = LineRunService::LOSS_FIELDS && $form['reject_action'] === 'rework' && $stage->canRework();
                     $document = null;
 
                     if ($rework) {
@@ -762,8 +771,8 @@ trait RunsLineRuns
                         }
                     }
 
-                    // Rejects were never stock — their dough is already in what
-                    // was used — so a write-off moves nothing; a rework is its
+                    // Waste was never stock — its dough is already in what was
+                    // used — so a write-off moves nothing; a rework is its
                     // Stock In's movement.
                     $this->storeRunQuantity($event, $log, 'reject', [
                         'recipe_stage_id' => $stage->id,
@@ -771,7 +780,7 @@ trait RunsLineRuns
                         'item_name'       => $stage->name,
                         'unit_name'       => $form['count_unit'],
                         'actual_quantity' => $figures['rejects'],
-                        'reason'          => $form['reject_reason'] ?: null,
+                        'reason'          => LineRunService::LOSS_FIELDS ? ($form['reject_reason'] ?: null) : null,
                         'disposition'     => $document ? 'rework' : 'waste',
                         'remaining_document_type' => $document ? $document::class : null,
                         'remaining_document_id'   => $document?->id,

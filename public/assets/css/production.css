@@ -1187,12 +1187,6 @@
 .re-made .input-group { width: 260px; max-width: 100%; }
 .re-made .form-control { font-size: 18px; font-weight: 700; }
 .re-made .form-control::placeholder { font-size: 14px; font-weight: 400; }
-.re-more { margin-top: 10px; font-size: 13px; }
-.re-more > summary { cursor: pointer; font-weight: 600; width: fit-content; }
-.re-more[open] > summary { margin-bottom: 6px; }
-.re-counter { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 5px 0; }
-.re-counter-name { width: 130px; margin: 0; }
-.re-counter-input { width: 190px; }
 .re-table { font-size: 13px; }
 .re-table th { white-space: nowrap; }
 .re-table .re-op { width: 24px; text-align: center; opacity: .6; font-size: 15px; }
@@ -1202,8 +1196,11 @@
 .re-table .re-col-in { width: 150px; }
 .re-table .re-col-left { width: 210px; }
 .re-table .re-col-used { width: 190px; }
+.re-wasted { margin-right: 8px; }
+.re-table tr.re-extra > td { padding-top: 0; }
+.re-table tr.re-has-extra > td { border-bottom: 0; }
 /* Filled in for them: reads as a figure, not as an empty box */
-.re-auto::placeholder, .re-counter .form-control::placeholder { color: inherit; opacity: .7; }
+.re-auto::placeholder { color: inherit; opacity: .7; }
 .re-used { font-size: 15px; font-weight: 700; padding-top: 5px; }
 .re-result { border-radius: 10px; padding: 12px 14px; font-size: 13px; line-height: 1.8; background: rgba(99,102,241,.05); border: 1px solid rgba(99,102,241,.25); }
 /* On a phone: the material on its own line, its sum under it */

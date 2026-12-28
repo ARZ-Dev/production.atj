@@ -1010,7 +1010,11 @@
                             'terminate' => 'bg-danger',
                         ];
                         $actionLabels = ['terminate' => 'End'];
-                        $sourceLabels = ['input' => 'Used', 'output' => 'Produced', 'side_product' => 'Side Product'];
+                        $sourceLabels = [
+                            'input' => 'Used', 'output' => 'Produced', 'side_product' => 'Side Product',
+                            // A line run's
+                            'stage_output' => 'Went through', 'reject' => 'Waste', 'input_leftover' => 'Left over', 'stage_leftover' => 'Left over',
+                        ];
                     @endphp
                     <div class="d-flex flex-column gap-3">
                         @foreach($eventHistory['logs'] as $log)
@@ -1167,7 +1171,7 @@
     <script>
     // End of a line run (_run-end.blade.php): the figures, live from what is
     // typed. The same sums as LineRunService::settle(), which decides on End.
-    Alpine.data('runEndForm', (slack, tolerance) => ({
+    Alpine.data('runEndForm', (slack, weighedMaxOff, tolerance) => ({
         num(value) {
             const text = String(value ?? '').replace(/,/g, '').trim();
             return text === '' || !Number.isFinite(Number(text)) ? null : Number(text);
@@ -1182,29 +1186,31 @@
             // PHP's round(…, 4): on the digits, not on the float they landed on.
             const round4 = value => Math.round(Number((value * 1e4).toPrecision(14))) / 1e4;
 
-            // Each station made what the next one took, from the last back.
+            // Each station used what the next one took, from the last back;
+            // what went through it is that and its waste.
             let took = 0;
             [...keys].reverse().forEach((key, i) => {
                 const stage   = form.stages[key];
-                const counted = this.num(stage.made);
-                const rejects = this.num(stage.rejects) ?? 0;
+                const counted = this.num(stage.good);
+                const waste   = this.num(stage.rejects) ?? 0;
+                const left    = stage.has_leftover ? this.num(stage.leftover) ?? 0 : 0;
 
                 if (i === 0) {
                     out.made = counted;
-                    out.good = Math.max(0, (counted ?? 0) - rejects);
-                    took     = (counted ?? 0) / stage.count_per_batch;
-                    out.stages[key] = { batches: took, needs: counted, off: false };
-                    return;
+                    out.good = counted ?? 0;
                 }
 
-                const left  = stage.has_leftover ? this.num(stage.leftover) ?? 0 : 0;
-                const needs = took * stage.count_per_batch + left + rejects;
+                const needs   = i === 0 ? counted ?? 0 : took * stage.count_per_batch;
+                const used    = counted ?? needs;
+                const through = used + left + waste;
+                const room    = stage.weighed ? Math.max(slack, needs * weighedMaxOff / 100) : slack;
 
-                took = (counted ?? needs) / stage.count_per_batch;
+                took = through / stage.count_per_batch;
                 out.stages[key] = {
                     batches: took,
-                    needs,
-                    off: out.made !== null && counted !== null && Math.abs(counted - needs) > slack,
+                    needs, used, waste, through,
+                    typed: counted !== null,
+                    off: out.made !== null && counted !== null && Math.abs(counted - needs) > room,
                 };
             });
 
@@ -1231,20 +1237,28 @@
             // End would refuse these.
             out.blocked = Object.values(out.stages).some(stage => stage.off)
                 || Object.values(out.inputs).some(input => input.used < 0);
+            out.wasted = Object.values(out.stages).some(stage => stage.waste > 0);
 
             return out;
         },
         // Safe to ask for while the window closes and its form is emptied.
         stage(key) { return this.figures.stages[key] ?? {}; },
         input(key) { return this.figures.inputs[key] ?? { used: null }; },
+        // Under a weighed station's Used: how far it is off the recipe.
+        offRecipe(key) {
+            const { typed, off, needs, used } = this.stage(key);
+            if (!typed || off || !needs || this.figures.made === null) return '';
+            const percent = this.fmt(Math.abs(used - needs) / needs * 100, 1);
+            return percent === '0' ? 'as the recipe says' : `recipe says ${this.fmt(needs)} · ${percent} % ${used > needs ? 'more' : 'less'}`;
+        },
         compared(key) {
             const { needs, used, off } = this.input(key);
             if (needs === null || needs === undefined) return '';
             if (used < 0) return 'more left over than was put in';
-            const recipe = 'recipe needs ' + this.fmt(needs);
-            if (off === null) return recipe;
+            const expected = 'expected ' + this.fmt(needs);
+            if (off === null) return expected;
             const percent = this.fmt(Math.abs(off), 1);
-            return percent === '0' ? 'as the recipe says' : `${recipe} · ${percent} % ${off > 0 ? 'more' : 'less'}`;
+            return percent === '0' ? 'as expected' : `${expected} · ${percent} % ${off > 0 ? 'more' : 'less'}`;
         },
     }));
 

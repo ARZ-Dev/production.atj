@@ -35,13 +35,16 @@ use RuntimeException;
 class LineRunService
 {
     /**
-     * Rejects (and where they go: waste or rework, into what, how much per
-     * reject), stage leftovers to stock, the End tolerance (the Needs review
-     * flag) and the reject allowance planned on top of the mixes. Hidden on
-     * the recipe form and in the End modal, and left out of settle() and
-     * planMixes(), until it's decided how they should work (2026-11-05).
+     * Where a station's rejects go (waste or rework, into what, how much per
+     * reject) and why, stage leftovers to stock, the End tolerance (the Needs
+     * review flag) and the reject allowance planned on top of the mixes.
+     * Hidden on the recipe form and in the End modal, and left out of settle()
+     * and planMixes(), until it's decided how they should work (2026-11-05).
      * Their columns and stored values are kept as they are — set this to
      * true to bring all of it back.
+     *
+     * A station's waste at End isn't part of it (since 2026-12-28): it's always
+     * asked for, and with this off it is all thrown away.
      */
     public const LOSS_FIELDS = false;
 
@@ -57,8 +60,15 @@ class LineRunService
     /** A mix's duration when the mixer has no capacity for that dough. */
     public const MIX_DEFAULT_MINUTES = 20;
 
-    /** A counter may disagree with what went on by less than this many units. */
+    /** What a station counted as used may differ from what the next one took by less than this many units. */
     public const COUNT_SLACK = 0.5;
+
+    /**
+     * A station that counts in kg is weighed, not counted: what it used may be
+     * off the recipe by up to this many percent. Further off is a typing slip,
+     * and it would be taken out of stock.
+     */
+    public const WEIGHED_MAX_OFF = 50.0;
 
     protected array $itemCache = [];
     protected array $warehouseTypesCache = [];
@@ -344,20 +354,27 @@ class LineRunService
      * Work out a run's End from the supervisor's figures.
      *
      * $stages, in line order: ['key', 'name', 'count_per_batch', 'count_unit',
-     * 'made', 'rejects', 'leftover', 'is_last']; $inputs: ['key', 'stage_key',
-     * 'per_batch', 'fed', 'left', 'item_name', 'unit_name']. Figures
-     * may be blank strings.
+     * 'weighed', 'good', 'rejects', 'leftover', 'is_last']; $inputs: ['key',
+     * 'stage_key', 'per_batch', 'fed', 'left', 'item_name', 'unit_name'].
+     * Figures may be blank strings.
      *
-     * Batches are traced back from the last station's count: each stage
-     * processed what the next one took, plus what it left over, plus what it
-     * rejected — or, where a counter was entered, what that counter says, as
-     * long as it agrees. Each input's expected use is then its stage's batches
-     * × the recipe figure; what was used is what was put in ('fed') − left
-     * over, or, with nothing entered as put in, the expected figure itself —
-     * what is left over then came on top of it.
+     * 'good' is what left the station good: what the last one made, what the
+     * next one used for the others. 'rejects' is what was thrown away there,
+     * and comes on top of it. What went through a station ('made') is both.
      *
-     * While LOSS_FIELDS is off, rejects and leftovers count as none whatever
-     * the form sends, and nothing is flagged for review.
+     * Batches are traced back from the last station: each stage's good is what
+     * the next one took, or what was entered, as long as it agrees — exactly
+     * for pieces (a box holds so many packets), within WEIGHED_MAX_OFF for a
+     * weight. Each input's expected use is then what went through its stage ×
+     * the recipe figure, waste included; what was used is what was put in
+     * ('fed') − left over, or, with nothing entered as put in, the expected
+     * figure itself — what is left over then came on top of it.
+     *
+     * While LOSS_FIELDS is off, leftovers count as none whatever the form
+     * sends, and nothing is flagged for review.
+     *
+     * The End modal shows the same sums while typing (runEndForm in
+     * plan-board.blade.php): change both together.
      *
      * @return array{errors: array, flagged: bool, good_batches: float, stages: array, inputs: array}
      */
@@ -366,7 +383,7 @@ class LineRunService
         $tolerance ??= self::DEFAULT_TOLERANCE;
 
         if (!self::LOSS_FIELDS) {
-            $stages = array_map(fn($stage) => ['rejects' => null, 'leftover' => null] + $stage, $stages);
+            $stages = array_map(fn($stage) => ['leftover' => null] + $stage, $stages);
         }
 
         $stages    = array_values($stages);
@@ -380,29 +397,25 @@ class LineRunService
         }
 
         $last = $stages[$n - 1];
-        $made = $this->number($last['made'] ?? null);
+        $good = $this->number($last['good'] ?? null);
 
-        if ($made === null) {
+        if ($good === null) {
             $errors[] = "Enter how many {$last['count_unit']} {$last['name']} made.";
-            $made = 0.0;
+            $good = 0.0;
         }
 
         $lastRejects = $this->number($last['rejects'] ?? null) ?? 0.0;
 
-        if ($lastRejects > $made + 1e-9) {
-            $errors[] = "{$last['name']}: more rejected than made.";
-        }
-
-        $batches[$n - 1] = $made / $last['count_per_batch'];
-        $goodBatches     = max(0.0, $made - $lastRejects) / $last['count_per_batch'];
+        $batches[$n - 1] = ($good + $lastRejects) / $last['count_per_batch'];
+        $goodBatches     = $good / $last['count_per_batch'];
 
         $out[$last['key']] = [
             'batches'      => $batches[$n - 1],
-            'made'         => $made,
+            'made'         => round($good + $lastRejects, 4),
             'made_derived' => false,
             'rejects'      => $lastRejects,
             'leftover'     => 0.0,
-            'good'         => max(0.0, $made - $lastRejects),
+            'good'         => $good,
         ];
 
         for ($i = $n - 2; $i >= 0; $i--) {
@@ -410,49 +423,36 @@ class LineRunService
             $perBatch = $stage['count_per_batch'];
             $rejects  = $this->number($stage['rejects'] ?? null) ?? 0.0;
             $leftover = $this->number($stage['leftover'] ?? null) ?? 0.0;
-            $counted  = $this->number($stage['made'] ?? null);
+            $counted  = $this->number($stage['good'] ?? null);
 
-            // What the next stage took, in this stage's unit, plus what's left.
-            $passedOn = $batches[$i + 1] * $perBatch + $leftover;
-            $derived  = $passedOn + $rejects;
+            // What the next stage took, in this stage's unit.
+            $needs = $batches[$i + 1] * $perBatch;
+            $good  = $counted ?? $needs;
 
-            if ($counted !== null) {
-                $good = $counted - $rejects;
-
-                if (abs($good - $passedOn) > self::COUNT_SLACK) {
-                    $next     = $stages[$i + 1];
-                    $errors[] = !self::LOSS_FIELDS ? sprintf(
-                        '%s: %s %s counted, but it should be %s for what %s made. Correct it, or leave it blank.',
-                        $stage['name'],
-                        $this->formatNumber($counted),
-                        $stage['count_unit'],
-                        $this->formatNumber($passedOn),
-                        $next['name']
-                    ) : sprintf(
-                        '%s: %s made − %s rejected = %s %s, but %s took %s%s.',
-                        $stage['name'],
-                        $this->formatNumber($counted),
-                        $this->formatNumber($rejects),
-                        $this->formatNumber($good),
-                        $stage['count_unit'],
-                        $next['name'],
-                        $this->formatNumber($batches[$i + 1] * $perBatch),
-                        $leftover > 0 ? ' and ' . $this->formatNumber($leftover) . ' are left over (' . $this->formatNumber($passedOn) . ')' : ''
-                    );
-                }
-
-                $batches[$i] = $counted / $perBatch;
-            } else {
-                $batches[$i] = $derived / $perBatch;
+            if ($counted !== null && abs($counted - $needs) > $this->countSlack($needs, !empty($stage['weighed']))) {
+                $errors[] = sprintf(
+                    match (true) {
+                        !empty($stage['weighed']) => '%1$s: %2$s %3$s used is too far from the %4$s %3$s %5$s needed. Check it, or leave it blank.',
+                        $counted > $needs         => '%1$s: %2$s × %3$s used, but %5$s took %4$s. Put the rest under Waste, or leave Used blank.',
+                        default                   => '%1$s: %2$s × %3$s used, but %5$s took %4$s. Correct it, or leave it blank.',
+                    },
+                    $stage['name'],
+                    $this->formatNumber($counted),
+                    $stage['count_unit'],
+                    $this->formatNumber($needs),
+                    $stages[$i + 1]['name']
+                );
             }
+
+            $batches[$i] = ($good + $leftover + $rejects) / $perBatch;
 
             $out[$stage['key']] = [
                 'batches'      => $batches[$i],
-                'made'         => $counted ?? round($derived, 4),
+                'made'         => round($good + $leftover + $rejects, 4),
                 'made_derived' => $counted === null,
                 'rejects'      => $rejects,
                 'leftover'     => $leftover,
-                'good'         => ($counted ?? $derived) - $rejects,
+                'good'         => round($good, 4),
             ];
         }
 
@@ -497,6 +497,12 @@ class LineRunService
             'stages'       => $out,
             'inputs'       => $inputsOut,
         ];
+    }
+
+    /** How far what a station used may be from what the next one needed. */
+    protected function countSlack(float $needs, bool $weighed): float
+    {
+        return $weighed ? max(self::COUNT_SLACK, $needs * self::WEIGHED_MAX_OFF / 100) : self::COUNT_SLACK;
     }
 
     // ─── Hourly counts ───────────────────────────────────────────────────────
@@ -652,6 +658,7 @@ class LineRunService
         $stages      = $recipe->stages->keyBy('id');
         $rejected    = 0.0;
         $rejectBy    = [];
+        $reworked    = false;
 
         foreach ($quantities->where('source', 'reject') as $reject) {
             $stage = $stages->get($reject->recipe_stage_id);
@@ -663,10 +670,11 @@ class LineRunService
             $batches  = (float) $reject->actual_quantity / $this->countPerBatch($stage, $recipe);
             $rejected += $batches;
             $rejectBy[] = $stage->name;
+            $reworked   = $reworked || $reject->disposition === 'rework';
         }
 
         if ($rejected > 0) {
-            $losses[] = ['kind' => 'Rejects', 'station' => implode(', ', array_unique($rejectBy)), 'batches' => $rejected];
+            $losses[] = ['kind' => $reworked ? 'Rejects' : 'Waste', 'station' => implode(', ', array_unique($rejectBy)), 'batches' => $rejected];
         }
 
         $possible = $window / 60 * $perHour;
@@ -1007,6 +1015,29 @@ class LineRunService
     public function item(int $itemId): array
     {
         return $this->itemCache[$itemId] ??= ($this->api->get("/v1/items/{$itemId}")['data'] ?? []);
+    }
+
+    /**
+     * Read several items' names and units from the list of a warehouse that
+     * holds them, in one call. One the list doesn't have is still read on its
+     * own when it's asked for.
+     */
+    public function primeItems(int $warehouseId, iterable $itemIds): void
+    {
+        $missing = collect($itemIds)
+            ->map(fn($id) => (int) $id)
+            ->unique()
+            ->reject(fn(int $id) => array_key_exists($id, $this->itemCache));
+
+        // For one or two, asking for just those is the smaller read.
+        if ($missing->count() < 3) {
+            return;
+        }
+
+        $this->itemCache += collect($this->api->get("/v1/warehouses/{$warehouseId}/items")['data'] ?? [])
+            ->whereIn('id', $missing->all())
+            ->keyBy('id')
+            ->all();
     }
 
     /** @return array{0: string, 1: ?string} [item name, unit name] */
