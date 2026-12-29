@@ -25,6 +25,11 @@ return new class extends Migration
             // planned for a run, for the line's usual rejects.
             $table->decimal('reject_allowance', 6, 2)->nullable();
             $table->decimal('quantity_per_batch', 10, 4)->nullable();
+            // Biscuits in one packet (the product's basic unit; a sandwich is
+            // one), and the grams one weighs raw. With a raw weight the recipe's
+            // dough is worked out from them, without one it is typed.
+            $table->unsignedInteger('pieces_per_packet')->nullable();
+            $table->decimal('piece_weight', 8, 3)->nullable();
             $table->boolean('status')->default(1);
             $table->text('notes')->nullable();
             $table->timestamps();

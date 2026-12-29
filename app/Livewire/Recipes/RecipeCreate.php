@@ -74,6 +74,12 @@ class RecipeCreate extends Component
     // Active items (with their basic unit) a stage's rejects can be reworked into.
     public array   $reworkItems       = [];
 
+    // ─── Biscuits ─────────────────────────────────────────────────────────────
+    // With a raw weight the dough is worked out from the two (workOutDough()),
+    // without one it is typed like any other ingredient.
+    public ?string $pieces_per_packet = null;
+    public ?string $piece_weight      = null;   // grams, raw
+
     // ─── API ──────────────────────────────────────────────────────────────────
     protected ApiService $api;
 
@@ -119,6 +125,9 @@ class RecipeCreate extends Component
         $this->notes             = $recipe->notes;
         $this->balance_tolerance = $recipe->balance_tolerance !== null ? format_quantity($recipe->balance_tolerance) : null;
         $this->reject_allowance  = $recipe->reject_allowance !== null ? format_quantity($recipe->reject_allowance) : null;
+
+        $this->pieces_per_packet = $recipe->pieces_per_packet !== null ? format_quantity($recipe->pieces_per_packet) : null;
+        $this->piece_weight      = $recipe->piece_weight !== null ? format_quantity($recipe->piece_weight) : null;
 
         // Stages first: ingredient rows below point at them by key.
         foreach ($recipe->stages as $stage) {
@@ -460,6 +469,125 @@ class RecipeCreate extends Component
         $this->stages = array_combine($keys, array_map(fn($k) => $this->stages[$k], $keys));
     }
 
+    // ─── Biscuits ─────────────────────────────────────────────────────────────
+
+    /**
+     * What the biscuit fields say about a batch, and where its dough goes: the
+     * one ingredient of the first stage, and every stage weighed in kg before
+     * the oven, which puts out what it takes in.
+     *
+     * @return array{show: bool, packet_unit: ?string, packets: ?float, pieces: ?float, dough: ?float,
+     *               row: ?array{0: int, 1: int}, stages: array<string>, baked: ?float, problem: ?string}
+     */
+    protected function biscuits(): array
+    {
+        $pieces  = $this->plainNumber($this->pieces_per_packet);
+        $grams   = $this->plainNumber($this->piece_weight);
+        $units   = collect($this->headerUnits);
+        $formula = (float) ($units->firstWhere('id', (int) $this->item_unit_id)['formula'] ?? 0);
+        $made    = $this->plainNumber($this->quantity_per_batch);
+        $packets = $formula > 0 && $made > 0 ? $made * $formula : null;
+
+        $weighed = array_filter($this->stages, fn($stage) => !empty($stage['station_type_id']) && empty($stage['output_item_unit_id']));
+
+        $info = [
+            // Only a line that weighs dough makes biscuits; cans are counted throughout.
+            'show'        => $weighed || filled($this->pieces_per_packet) || filled($this->piece_weight),
+            'packet_unit' => $units->firstWhere('basic', true)['name'] ?? null,
+            'packets'     => $packets,
+            'pieces'      => $packets && $pieces > 0 ? $packets * $pieces : null,
+            'dough'       => null,
+            'row'         => null,
+            'stages'      => [],
+            'baked'       => null,
+            'problem'     => null,
+        ];
+
+        if (!($pieces > 0) || !($grams > 0)) {
+            return $info;
+        }
+
+        $firstKey = array_key_first($this->stages);
+        $rows     = [];
+
+        foreach ($this->sections as $sIdx => $section) {
+            foreach ($section['rows'] as $rIdx => $row) {
+                if (!empty($row['item_id']) && $firstKey !== null && ($row['stage_key'] ?? null) === $firstKey) {
+                    $rows[] = [$sIdx, $rIdx];
+                }
+            }
+        }
+
+        $firstName = $firstKey === null ? null : (StationType::find((int) ($this->stages[$firstKey]['station_type_id'] ?? 0))?->name ?? 'the first stage');
+
+        $info['problem'] = match (true) {
+            $firstKey === null => 'Add the line stages first: the dough is what the first one uses.',
+            $packets === null  => 'Pick the output unit and the quantity per batch first.',
+            count($rows) === 0 => "Pick {$firstName} as the stage of the dough below, so it can be worked out.",
+            count($rows) > 1   => "{$firstName} uses " . count($rows) . ' ingredients, so it isn\'t clear which one is the dough. Clear the raw weight and type them.',
+            !$this->isInKg(...$rows[0]) => 'The dough isn\'t measured in kg. Clear the raw weight and type it.',
+            default            => null,
+        };
+
+        if ($info['problem']) {
+            return $info;
+        }
+
+        $info['row']   = $rows[0];
+        $info['dough'] = LineRunService::doughKg($packets, (int) $pieces, $grams);
+
+        // Without an oven there is no telling which stages come before it.
+        $ovenKey = collect($this->stages)->search(fn($stage) => (int) ($stage['station_type_id'] ?? 0) === StationType::COOKING);
+
+        if ($ovenKey !== false) {
+            foreach ($this->stages as $key => $stage) {
+                if ($key === $ovenKey) {
+                    break;
+                }
+
+                if (isset($weighed[$key])) {
+                    $info['stages'][] = $key;
+                }
+            }
+
+            $info['baked'] = isset($weighed[$ovenKey]) ? $this->plainNumber($this->stages[$ovenKey]['output_quantity'] ?? null) : null;
+        }
+
+        return $info;
+    }
+
+    /** Write the dough where biscuits() says it goes. Nothing without a raw weight. */
+    protected function workOutDough(array $biscuits): void
+    {
+        if ($this->viewing || $biscuits['dough'] === null) {
+            return;
+        }
+
+        [$sIdx, $rIdx] = $biscuits['row'];
+        $dough         = format_quantity($biscuits['dough']);
+
+        $this->sections[$sIdx]['rows'][$rIdx]['quantity'] = $dough;
+
+        foreach ($biscuits['stages'] as $key) {
+            $this->stages[$key]['output_quantity'] = $dough;
+        }
+    }
+
+    protected function isInKg(int $sIdx, int $rIdx): bool
+    {
+        $unitId = (int) ($this->sections[$sIdx]['rows'][$rIdx]['item_unit_id'] ?? 0);
+        $unit   = collect($this->sections[$sIdx]['rowUnits'][$rIdx] ?? [])->firstWhere('id', $unitId);
+
+        return in_array('kg', array_map(fn($name) => strtolower(trim((string) $name)), [$unit['name'] ?? '', $unit['symbol'] ?? '']), true);
+    }
+
+    protected function plainNumber($value): ?float
+    {
+        $value = $this->stripThousands($value);
+
+        return is_numeric($value) ? (float) $value : null;
+    }
+
     /** Every active item, with its basic unit, for "rework into". One call. */
     protected function loadReworkItems(): void
     {
@@ -496,6 +624,8 @@ class RecipeCreate extends Component
         $this->batch_volume       = $this->stripThousands($this->batch_volume);
         $this->balance_tolerance  = $this->stripThousands($this->balance_tolerance);
         $this->reject_allowance   = $this->stripThousands($this->reject_allowance);
+        $this->pieces_per_packet  = $this->stripThousands($this->pieces_per_packet);
+        $this->piece_weight       = $this->stripThousands($this->piece_weight);
 
         foreach ($this->stages as $key => $stage) {
             $this->stages[$key]['output_quantity'] = $this->stripThousands($stage['output_quantity'] ?? '');
@@ -539,6 +669,8 @@ class RecipeCreate extends Component
     {
         abort_if($this->viewing, 403, 'This recipe is open for viewing only.');
 
+        $biscuits = $this->biscuits();
+        $this->workOutDough($biscuits);
         $this->sanitizeQuantities();
 
         $rules = [
@@ -552,6 +684,8 @@ class RecipeCreate extends Component
             'batch_weight'      => 'nullable|numeric|min:0',
             'batch_volume'      => 'nullable|numeric|min:0',
             'sections'          => 'required|array|min:1',
+            'pieces_per_packet' => ['nullable', Rule::requiredIf(filled($this->piece_weight)), 'integer', 'min:1', 'max:10000'],
+            'piece_weight'      => 'nullable|numeric|min:0.001|max:10000',
         ];
 
         // A recipe needn't use every item type its recipe type lists, so a
@@ -618,6 +752,10 @@ class RecipeCreate extends Component
             'stages.*.rework_item_id.required'     => 'Pick what rejects are reworked into.',
             'sections.*.rows.*.stage_key.required' => 'Pick the stage that uses it.',
             'sections.*.rows.*.stage_key.in'       => 'Pick the stage that uses it.',
+            'pieces_per_packet.required'   => 'How many biscuits are in a packet?',
+            'pieces_per_packet.integer'    => 'A packet holds a whole number of biscuits.',
+            'pieces_per_packet.*'          => 'Between 1 and 10,000.',
+            'piece_weight.*'               => 'The grams one biscuit weighs raw, more than 0. Leave it blank to type the dough.',
             'name.required'                => 'Recipe name is required.',
             'recipe_type_id.required'      => 'Recipe type is required.',
             'output_item_type_id.required' => 'Output item type is required.',
@@ -645,6 +783,13 @@ class RecipeCreate extends Component
             return;
         }
 
+        // A raw weight means the dough is worked out: don't save one that isn't.
+        if ($biscuits['problem']) {
+            $this->addError('piece_weight', $biscuits['problem']);
+
+            return;
+        }
+
         $stageTypes = collect($this->stages)->map(fn($stage) => (int) $stage['station_type_id']);
 
         if ($stageTypes->duplicates()->isNotEmpty()) {
@@ -667,6 +812,8 @@ class RecipeCreate extends Component
                 'batch_volume'      => $this->batch_volume,
                 'status'            => $this->status,
                 'notes'             => $this->notes,
+                'pieces_per_packet' => filled($this->pieces_per_packet) ? (int) $this->pieces_per_packet : null,
+                'piece_weight'      => filled($this->piece_weight) ? $this->piece_weight : null,
             ];
 
             // Hidden (LineRunService::LOSS_FIELDS): a saved recipe keeps what it has.
@@ -814,7 +961,11 @@ class RecipeCreate extends Component
 
     public function render(): \Illuminate\View\View
     {
+        $biscuits = $this->biscuits();
+        $this->workOutDough($biscuits);
+
         return view('livewire.recipes.recipe-create', [
+            'biscuits'            => $biscuits,
             'recipeTypes'         => $this->recipeTypes,
             'itemTypes'           => $this->itemTypes,
             'output_item_type_id' => $this->output_item_type_id,

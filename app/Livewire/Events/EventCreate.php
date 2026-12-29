@@ -721,6 +721,7 @@ class EventCreate extends Component
             'per_batch'       => $perBatch,
             'output_quantity' => $batches * $perBatch,
             'output_unit'     => $this->lineRuns->unitName((int) $recipe->item_id, $recipe->item_unit_id) ?? '',
+            'biscuits'        => ($pieces = $this->lineRuns->piecesPerUnit($recipe)) ? $batches * $perBatch * $pieces : null,
             'materials'       => $materials,
             'short'           => count(array_filter($materials, fn(array $m) => $m['short'])),
         ];

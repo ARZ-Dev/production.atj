@@ -15,6 +15,9 @@ class StationType extends Model
 
     protected $guarded = [];
 
+    /** Cooking, StationTypeSeeder's id: what a stage before it makes is raw dough. */
+    public const COOKING = 5;
+
     protected $casts = [
         'sequence' => 'integer',
     ];

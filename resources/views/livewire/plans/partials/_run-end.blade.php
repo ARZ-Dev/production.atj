@@ -43,6 +43,12 @@
         </div>
     </div>
     @error("runEnd.stages.{$lastKey}.good")<div class="text-danger re-hint">{{ $message }}</div>@enderror
+    @if($eventAction['biscuits'] ?? null)
+    <div class="mb-1" x-show="figures.made > 0" style="display: none;">
+        = @if($eventAction['packets'] != 1)<span x-text="fmt(figures.made * {{ (float) $eventAction['packets'] }})"></span> packets = @endif
+        <strong x-text="fmt(figures.made * {{ (float) $eventAction['biscuits'] }}, 0)"></strong> biscuits
+    </div>
+    @endif
     <div class="re-hint">
         Good ones only, counted after {{ $last['name'] ?? 'the last station' }}@if($eventAction['fg_name']). They go into stock in {{ $eventAction['fg_name'] }}@endif.
         @if($lastCount)Filled in from the last count, at {{ $lastCount['at'] }}.@endif

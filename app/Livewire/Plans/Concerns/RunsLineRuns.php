@@ -510,6 +510,9 @@ trait RunsLineRuns
             'fg_name'    => $line->destinationWarehouseId() ? $this->warehouseName($line->destinationWarehouseId()) : null,
             'unit'       => $unit,
             'planned'    => $this->lineRuns->batchCount($event) * (float) $recipe->quantity_per_batch,
+            // In one of what the line makes (a box), for the count under "made".
+            'packets'    => $recipe->pieces_per_packet ? $this->lineRuns->packetsPerUnit($recipe) : null,
+            'biscuits'   => $this->lineRuns->piecesPerUnit($recipe),
             'tolerance'  => (float) ($recipe->balance_tolerance ?? \App\Services\LineRunService::DEFAULT_TOLERANCE),
             'counts'     => $this->countRows($event),
             'mixes'      => $event->feedingEvents()->where('status', 'terminated')->count(),

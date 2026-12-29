@@ -16,6 +16,7 @@
         <span>Line run</span>
         <span class="ec-run-sub">
             {{ $ecQty($run['output_quantity'], 4) }} {{ $run['output_unit'] }}
+            @if($run['biscuits'])({{ $ecQty($run['biscuits'], 0) }} biscuits)@endif
             @if($lead)
                 · {{ $run['placed'] ? 'on' : 'fastest on' }} {{ $lead['name'] }} — {{ $runMinutes($lead['minutes']) ?? 'no rate yet' }}
             @elseif(count($run['lines']))
