@@ -133,7 +133,7 @@
                                     Quantity Per Batch <span class="text-danger">*</span>
                                 </label>
                                 <input type="text" id="quantity_per_batch" class="form-control cleave-input"
-                                    wire:model="quantity_per_batch" placeholder="e.g. 100">
+                                    wire:model.blur="quantity_per_batch" placeholder="e.g. 100">
                                 @error('quantity_per_batch')
                                 <div class="text-danger small mt-1">{{ $message }}</div>
                                 @enderror
@@ -247,7 +247,9 @@
 
                                 <div class="ir-cell">
                                     <span class="ir-cell-label">Makes per batch</span>
-                                    <input type="text" class="form-control cleave-input" wire:model="stages.{{ $key }}.output_quantity" placeholder="e.g. 1.2">
+                                    @php $isDough = $biscuits['dough'] !== null && in_array($key, $biscuits['stages'], true); @endphp
+                                    <input type="text" class="form-control cleave-input" wire:model="stages.{{ $key }}.output_quantity" placeholder="e.g. 1.2" @disabled($viewing || $isDough)>
+                                    @if($isDough)<div class="form-text">Worked out</div>@endif
                                     @error("stages.{$key}.output_quantity")<div class="text-danger small mt-1">{{ $message }}</div>@enderror
                                 </div>
 
@@ -349,6 +351,61 @@
                 </div>
                 @endif
 
+                {{-- ── Biscuits (recipes with a stage weighed in kg): how many a packet
+                     holds, and the dough worked out from their raw weight ─────────── --}}
+                @if($recipe_type_id && $biscuits['show'])
+                @php $num = fn ($n) => rtrim(rtrim(number_format((float) $n, 4, '.', ','), '0'), '.'); @endphp
+                <div class="card mb-4" wire:key="recipe-biscuits">
+                    <div class="card-header">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <h5 class="mb-0">Biscuits</h5>
+                            <span class="badge bg-light-secondary text-muted">Optional</span>
+                        </div>
+                        <small class="text-muted">With the raw weight, the dough is worked out for you. Leave it blank to type the dough yourself.</small>
+                    </div>
+                    <div class="card-body">
+                        <div class="row g-3">
+                            <div class="col-12 col-md-4">
+                                <label class="form-label" for="pieces_per_packet">Biscuits per packet</label>
+                                <input type="text" inputmode="numeric" id="pieces_per_packet" class="form-control cleave-input"
+                                    wire:model.blur="pieces_per_packet" placeholder="e.g. 10">
+                                <div class="form-text">Count a sandwich or a wafer as one.</div>
+                                @error('pieces_per_packet')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <label class="form-label" for="piece_weight">Raw weight of one biscuit (g)</label>
+                                <input type="text" inputmode="decimal" id="piece_weight" class="form-control cleave-input"
+                                    wire:model.blur="piece_weight" placeholder="e.g. 4.8">
+                                <div class="form-text">Before baking, without any cream.</div>
+                                @error('piece_weight')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
+                            </div>
+                        </div>
+
+                        @if($biscuits['pieces'])
+                        <div class="mt-3">
+                            <div>
+                                {{ $num($biscuits['packets']) }} packets{{ $biscuits['packet_unit'] ? ' of ' . $biscuits['packet_unit'] : '' }} × {{ $pieces_per_packet }} biscuits
+                                = <strong>{{ $num($biscuits['pieces']) }} biscuits</strong> a batch
+                            </div>
+                            @if($biscuits['dough'] !== null)
+                            <div>
+                                {{ $num($biscuits['pieces']) }} biscuits × {{ $piece_weight }} g = <strong>{{ $num($biscuits['dough']) }} kg of dough</strong> a batch
+                            </div>
+                            @endif
+                        </div>
+                        @endif
+
+                        @if($biscuits['problem'] && !$errors->has('piece_weight'))
+                        <div class="text-warning small mt-2"><i class="bi bi-exclamation-triangle me-1"></i>{{ $biscuits['problem'] }}</div>
+                        @elseif($biscuits['dough'] !== null && $biscuits['baked'] > $biscuits['dough'])
+                        <div class="text-warning small mt-2">
+                            <i class="bi bi-exclamation-triangle me-1"></i>That is less than the {{ $num($biscuits['baked']) }} kg the oven makes from it. Check the raw weight.
+                        </div>
+                        @endif
+                    </div>
+                </div>
+                @endif
+
                 {{-- ── Dynamic Ingredient Sections (one per item_type_id) ──────────── --}}
                 @error('sections')
                 <div class="alert alert-danger mb-4">{{ $message }}</div>
@@ -431,7 +488,11 @@
                                     <input type="text"
                                         wire:model="sections.{{ $sectionIndex }}.rows.{{ $rowIndex }}.quantity"
                                         id="section_qty_{{ $sectionIndex }}_{{ $rowIndex }}"
-                                        class="form-control cleave-input" placeholder="Enter quantity">
+                                        class="form-control cleave-input" placeholder="Enter quantity"
+                                        @disabled($viewing || ($biscuits['dough'] !== null && $biscuits['row'] === [$sectionIndex, $rowIndex]))>
+                                    @if($biscuits['dough'] !== null && $biscuits['row'] === [$sectionIndex, $rowIndex])
+                                    <div class="form-text">Worked out</div>
+                                    @endif
                                     @error("sections.{$sectionIndex}.rows.{$rowIndex}.quantity")
                                     <div class="text-danger small mt-1">{{ $message }}</div>
                                     @enderror
@@ -441,7 +502,7 @@
                                 @if($stages)
                                 <div class="ir-cell">
                                     <span class="ir-cell-label">Stage</span>
-                                    <select class="form-select" wire:model="sections.{{ $sectionIndex }}.rows.{{ $rowIndex }}.stage_key">
+                                    <select class="form-select" wire:model.live="sections.{{ $sectionIndex }}.rows.{{ $rowIndex }}.stage_key">
                                         <option value="">Select stage</option>
                                         @foreach($stages as $stageKey => $stage)
                                         <option value="{{ $stageKey }}" @selected(($row['stage_key'] ?? null) === $stageKey)>{{ $stationTypes->firstWhere('id', (int) ($stage['station_type_id'] ?? 0))?->name ?: 'Stage ' . $loop->iteration }}</option>
@@ -626,13 +687,15 @@
     @script
     <script>
         // ── Boot ─────────────────────────────────────────────────────────────
+        // Four decimals, as recipe quantities are stored: 1.152 kg of dough,
+        // 0.0005 kg of tape.
         $('.selectpicker').selectpicker();
-        triggerCleave();
+        triggerCleave(4);
 
         // ── New DOM nodes (new rows / cards added by Livewire) ───────────────
         Livewire.hook('morph.added', ({ el }) => {
             $(el).find('[id^="section_item_"], [id^="section_unit_"], [id^="side_section_item_"], [id^="side_section_unit_"], #header_item, #header_unit, #output_item_type').selectpicker();
-            triggerCleave();
+            triggerCleave(4);
         });
 
         // ── After Livewire round-trip: re-init non-wire:ignore unit pickers ───

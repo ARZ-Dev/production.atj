@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Recipe;
 use App\Models\RecipeType;
+use App\Services\LineRunService;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -39,11 +40,13 @@ class BolachaLineRecipeSeeder extends Seeder
      * 2026-11-04 have it (the other way round until then).
      *
      * The dough is the raw weight of the box's pieces (PIECES) for a one-part
-     * biscuit whose pieces weigh more raw than its packet does baked — the
+     * biscuit whose pieces weigh at least what its packet does baked — the
      * oven bakes the difference off. Otherwise it's the baked weight, as it
-     * was for every product until 2026-11-04. Each recipe's notes spell out
-     * its pieces and its dough. Film roll, carton and Ribbon + Ink are still
-     * not inputs (open item 60).
+     * was for every product until 2026-11-04. Every recipe carries its pieces a
+     * packet; the raw weight only where the dough is worked out from it, as the
+     * recipe form does whenever there is one (pieceWeight()) — where it isn't,
+     * the notes say why. Film roll, carton and Ribbon + Ink are still not
+     * inputs (open item 60).
      *
      * Fixed ids like the seeders it replaces; matched on recipe type + product,
      * so it updates their recipes in place; stages matched on name (each the
@@ -157,10 +160,12 @@ class BolachaLineRecipeSeeder extends Seeder
                     'batch_weight'       => null,
                     'batch_volume'       => null,
                     'quantity_per_batch' => 1,
+                    'pieces_per_packet'  => $pieces,
+                    'piece_weight'       => $this->pieceWeight($kgPacket, $pieces, $pieceGrams, $creamCode),
                     'balance_tolerance'  => null,
                     'reject_allowance'   => null,
                     'status'             => 1,
-                    'notes'              => $this->notesFor($kgPacket, $unitsPerBox, $pieces, $pieceGrams, $family, $doughKg, $boxKg, $rawKg !== null),
+                    'notes'              => $this->notesFor($kgPacket, $pieces, $pieceGrams, $creamCode, $family),
                 ]);
                 $recipe->deleted_at = null;
                 $recipe->save();
@@ -213,40 +218,47 @@ class BolachaLineRecipeSeeder extends Seeder
 
     /**
      * A box's dough at its pieces' raw weight, for a one-part biscuit whose
-     * pieces weigh more raw than its packet does baked; null otherwise.
+     * pieces weigh at least what its packet does baked; null otherwise.
      */
     private function rawDoughPerBox(float $kgPacket, int $unitsPerBox, ?int $pieces, ?float $pieceGrams, ?string $creamCode): ?float
+    {
+        $grams = $this->pieceWeight($kgPacket, $pieces, $pieceGrams, $creamCode);
+
+        return $grams ? LineRunService::doughKg($unitsPerBox, $pieces, $grams) : null;
+    }
+
+    /**
+     * The sheet's piece weight, where it can be the raw one: a one-part biscuit
+     * whose pieces weigh at least what its packet does baked. Null otherwise —
+     * the recipe form works the dough out from any raw weight it has.
+     */
+    private function pieceWeight(float $kgPacket, ?int $pieces, ?float $pieceGrams, ?string $creamCode): ?float
     {
         if ($creamCode || !$pieces || !$pieceGrams) {
             return null;
         }
 
-        $rawKgPacket = round($pieces * $pieceGrams / 1000, 6);
-
-        return $rawKgPacket > $kgPacket ? round($rawKgPacket * $unitsPerBox, 4) : null;
+        return round($pieces * $pieceGrams / 1000, 6) >= $kgPacket ? $pieceGrams : null;
     }
 
     /**
-     * The recipe's notes: what a packet holds and what a box takes.
+     * Why a recipe has no raw weight, so its dough is a typed figure; null when
+     * it has one, the fields saying it all.
      */
-    private function notesFor(float $kgPacket, int $unitsPerBox, ?int $pieces, ?float $pieceGrams, ?string $family, float $doughKg, float $boxKg, bool $raw): string
+    private function notesFor(float $kgPacket, ?int $pieces, ?float $pieceGrams, ?string $creamCode, ?string $family): ?string
     {
-        $fmt   = fn(float $n) => rtrim(rtrim(number_format($n, 4, '.', ''), '0'), '.');
-        $notes = [];
-
-        if ($pieces && $pieceGrams) {
-            $notes[] = match ($family) {
-                'sandwich' => "{$pieces} sandwiches a packet, {$fmt($pieceGrams)} g a piece.",
-                'wafer'    => $pieces . ($pieces === 1 ? ' piece' : ' pieces') . " a packet at {$fmt($pieceGrams)} g.",
-                default    => "{$pieces} pieces a packet at {$fmt($pieceGrams)} g raw — {$fmt($pieces * $pieceGrams)} g, against {$fmt($kgPacket * 1000)} g baked.",
-            };
+        if ($this->pieceWeight($kgPacket, $pieces, $pieceGrams, $creamCode)) {
+            return null;
         }
 
-        $notes[] = $family
-            ? "A box of {$unitsPerBox} takes {$fmt($doughKg)} kg of " . ($family === 'wafer' ? 'wafer' : 'biscuit') . " and {$fmt($boxKg - $doughKg)} kg of cream."
-            : "A box of {$unitsPerBox} takes {$fmt($doughKg)} kg of dough — " . ($raw ? 'its pieces\' raw weight.' : 'its baked weight.');
+        $fmt = fn(float $n) => rtrim(rtrim(number_format($n, 4, '.', ''), '0'), '.');
 
-        return implode(' ', $notes);
+        return match (true) {
+            !$pieces || !$pieceGrams => 'The SKU sheet gives no biscuits per packet and no raw weight, so the dough is the net weight.',
+            $family === 'sandwich'   => "The SKU sheet gives {$fmt($pieceGrams)} g a piece without saying if that is one shell or the whole sandwich, so the dough is an estimate.",
+            $family === 'wafer'      => "The SKU sheet's {$fmt($pieceGrams)} g a piece is the finished wafer, cream included, so the batter is an estimate.",
+            default                  => "The SKU sheet's {$fmt($pieceGrams)} g raw a biscuit makes {$fmt($pieces * $pieceGrams)} g a packet, less than the {$fmt($kgPacket * 1000)} g it weighs baked, so the dough is the net weight.",
+        };
     }
 
     /**

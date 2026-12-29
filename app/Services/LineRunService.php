@@ -136,6 +136,34 @@ class LineRunService
         return $perBatch > 0 ? $perBatch : 1.0;
     }
 
+    // ─── Biscuits ────────────────────────────────────────────────────────────
+
+    /**
+     * Packets (the product's basic unit) in one of the recipe's own units: 24
+     * for a 24X40GR box. Null when the parent doesn't give the unit, so a count
+     * is left out rather than shown wrong.
+     */
+    public function packetsPerUnit(Recipe $recipe): ?float
+    {
+        $unit = collect($this->item((int) $recipe->item_id)['units'] ?? [])->firstWhere('id', (int) $recipe->item_unit_id);
+
+        return (float) ($unit['formula'] ?? 0) ?: null;
+    }
+
+    /** Biscuits in one of the recipe's own units, or null when it isn't known. */
+    public function piecesPerUnit(Recipe $recipe): ?float
+    {
+        $packets = $recipe->pieces_per_packet ? $this->packetsPerUnit($recipe) : null;
+
+        return $packets ? $packets * $recipe->pieces_per_packet : null;
+    }
+
+    /** Kilos of raw dough in that many packets, at $grams a raw biscuit. */
+    public static function doughKg(float $packets, int $pieces, float $grams): float
+    {
+        return round($packets * $pieces * $grams / 1000, 4);
+    }
+
     // ─── Rate and duration ───────────────────────────────────────────────────
 
     /**
